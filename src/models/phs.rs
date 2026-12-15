@@ -202,6 +202,81 @@ impl Default for PhsOptions {
     }
 }
 
+/// An input [`phs`] rejects.
+///
+/// Upstream raises `ValueError` for each; the variants are its checks, in its order. A
+/// NaN passes every check, as it does upstream, and gives NaN outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PhsError {
+    /// `sweat_rate_watt < 0`
+    NegativeSweatRate,
+    /// `evap_load_wm2_min < 0`
+    NegativeEvaporativeLoad,
+    /// `t_sk_t_cr_wg` outside `[0, 1]`
+    SkinCoreWeightOutOfRange,
+    /// `weight <= 0 kg` or `weight > 1000 kg`
+    WeightOutOfRange,
+    /// `height <= 0`
+    NonPositiveHeight,
+    /// `i_mst <= 0`
+    NonPositiveMoisturePermeability,
+    /// `met <= 0`
+    NonPositiveMetabolicRate,
+}
+
+impl core::fmt::Display for PhsError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(match self {
+            Self::NegativeSweatRate => "sweat_rate_watt must be >= 0",
+            Self::NegativeEvaporativeLoad => "evap_load_wm2_min must be >= 0",
+            Self::SkinCoreWeightOutOfRange => "t_sk_t_cr_wg must be within [0, 1]",
+            Self::WeightOutOfRange => {
+                "The weight of the person should be in kg and it cannot exceed 1000"
+            }
+            Self::NonPositiveHeight => "The height of the person should be in m and above 0",
+            Self::NonPositiveMoisturePermeability => "i_mst should be above 0",
+            Self::NonPositiveMetabolicRate => "met should be above 0",
+        })
+    }
+}
+
+impl core::error::Error for PhsError {}
+
+impl PhsResult {
+    /// Every output NaN, and no exposure limits: upstream's answer for inputs outside the
+    /// applicability limits, a non-finite input, or a temperature loop that does not
+    /// converge.
+    fn nan() -> Self {
+        Self {
+            t_re: Temperature::from_celsius(f64::NAN),
+            t_sk: Temperature::from_celsius(f64::NAN),
+            t_cr: Temperature::from_celsius(f64::NAN),
+            t_cr_eq: Temperature::from_celsius(f64::NAN),
+            t_sk_t_cr_wg: f64::NAN,
+            d_lim_loss_50: None,
+            d_lim_loss_95: None,
+            d_lim_t_re: None,
+            sweat_loss_g: Mass::from_grams(f64::NAN),
+            sweat_rate_watt: HeatFluxDensity::from_watts_per_square_meter(f64::NAN),
+            evap_load_wm2_min: HeatPerArea::from_watt_minutes_per_square_meter(f64::NAN),
+        }
+    }
+}
+
+/// Iterations after which the clothing-surface and core temperature loops give up and
+/// the whole result is NaN, as upstream's `_MAX_ITERATIONS`.
+const MAX_ITERATIONS: u32 = 1000;
+
+/// Radiative heat transfer coefficient between clothing surface and surroundings.
+///
+/// `(t_cl⁴ − t_r⁴) / (t_cl − t_r)` factored into `(t_cl² + t_r²)(t_cl + t_r)`, in
+/// kelvin, so it stays finite when the two temperatures are equal.
+fn radiative_coefficient(f_cl_r: f64, aux_r: f64, t_cl: f64, tr: f64) -> f64 {
+    let t_cl_k = t_cl + 273.0;
+    let tr_k = tr + 273.0;
+    f_cl_r * aux_r * (t_cl_k * t_cl_k + tr_k * tr_k) * (t_cl_k + tr_k)
+}
+
 // Constants for exponential averaging
 const CONST_T_EQ: f64 = 0.9048374180359595; // exp(-1/10)
 const CONST_T_SK: f64 = 0.7165313105737893; // exp(-1/3)
@@ -276,6 +351,15 @@ fn phs_required_sweat_rate(mut e_req: f64, mut e_max: f64, sw_max: f64) -> (f64,
 /// - Cumulative sweat loss
 /// - Current sweat rate
 ///
+/// A point where any input is NaN or infinite, or whose clothing-surface or core
+/// temperature loop does not converge within 1000 iterations, returns NaN outputs.
+///
+/// # Errors
+///
+/// Returns a [`PhsError`] for the inputs upstream rejects with `ValueError`: a negative
+/// carried-over sweat rate or evaporative load, `t_sk_t_cr_wg` outside `[0, 1]`, a
+/// weight outside `(0, 1000]` kg, or a `height`, `i_mst` or `met` of 0 or below.
+///
 /// # Standard Applicability Limits (ISO 7933)
 ///
 /// When `limit_inputs` is true (Annex A, Table A.1):
@@ -303,7 +387,8 @@ fn phs_required_sweat_rate(mut e_req: f64, mut e_max: f64, sw_max: f64) -> (f64,
 ///         posture: PhsPosture::Standing,
 ///     },
 ///     PhsOptions::default(),
-/// );
+/// )
+/// .expect("the default options are valid");
 ///
 /// println!("Rectal temperature: {:.1}°C", result.t_re.as_celsius());
 /// let d_lim = result.d_lim_loss_50.expect("inputs are within the model's range");
@@ -314,7 +399,37 @@ fn phs_required_sweat_rate(mut e_req: f64, mut e_max: f64, sw_max: f64) -> (f64,
 ///
 /// - ISO 7933:2004 - Ergonomics of the thermal environment
 /// - ISO 7933:2023 - Ergonomics of the thermal environment
-pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
+pub fn phs(inputs: PhsInputs, options: PhsOptions) -> Result<PhsResult, PhsError> {
+    // `phs.py` checks these before anything else, and on the scalar options only, except
+    // `met`. Each comparison is written as upstream's so a NaN passes it.
+    let weight = options.weight.as_kilograms();
+    if options.sweat_rate_watt.as_watts_per_square_meter() < 0.0 {
+        return Err(PhsError::NegativeSweatRate);
+    }
+    if options.evap_load_wm2_min.as_watt_minutes_per_square_meter() < 0.0 {
+        return Err(PhsError::NegativeEvaporativeLoad);
+    }
+    if options.t_sk_t_cr_wg < 0.0 || options.t_sk_t_cr_wg > 1.0 {
+        return Err(PhsError::SkinCoreWeightOutOfRange);
+    }
+    if weight <= 0.0 || weight > 1000.0 {
+        return Err(PhsError::WeightOutOfRange);
+    }
+    if options.height.as_meters() <= 0.0 {
+        return Err(PhsError::NonPositiveHeight);
+    }
+    if options.i_mst <= 0.0 {
+        return Err(PhsError::NonPositiveMoisturePermeability);
+    }
+    if inputs.met.as_met() <= 0.0 {
+        return Err(PhsError::NonPositiveMetabolicRate);
+    }
+    Ok(phs_unvalidated(inputs, options))
+}
+
+/// [`phs`] without its input checks, as upstream's `_phs_optimized_scalar`, which
+/// `sports_heat_stress_risk` calls directly.
+pub(crate) fn phs_unvalidated(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
     let PhsInputs {
         tdb,
         tr,
@@ -364,19 +479,7 @@ pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
             || !(0.1..=1.0).contains(&clo)
             || !(p_a_lower..=4.5).contains(&p_a))
     {
-        return PhsResult {
-            t_re: Temperature::from_celsius(f64::NAN),
-            t_sk: Temperature::from_celsius(f64::NAN),
-            t_cr: Temperature::from_celsius(f64::NAN),
-            t_cr_eq: Temperature::from_celsius(f64::NAN),
-            t_sk_t_cr_wg: f64::NAN,
-            d_lim_loss_50: None,
-            d_lim_loss_95: None,
-            d_lim_t_re: None,
-            sweat_loss_g: Mass::from_grams(f64::NAN),
-            sweat_rate_watt: HeatFluxDensity::from_watts_per_square_meter(f64::NAN),
-            evap_load_wm2_min: HeatPerArea::from_watt_minutes_per_square_meter(f64::NAN),
-        };
+        return PhsResult::nan();
     }
 
     // Model-specific defaults
@@ -405,6 +508,36 @@ pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
             Iso7933Model::Iso2004 => opt_t_cr,
             Iso7933Model::Iso2023 => 36.8,
         });
+
+    // `_phs_optimized_scalar` returns NaN outputs for any non-finite input, before the
+    // loops below can spin on it. `t_re` and `t_cr_eq` are checked after their defaults
+    // are filled in, as upstream checks the values it passes to the kernel.
+    let finite = [
+        tdb,
+        tr,
+        v,
+        p_a,
+        met,
+        clo,
+        opt_weight,
+        options.wme.as_met(),
+        options.i_mst,
+        options.a_p,
+        options.height.as_meters(),
+        opt_walk_sp,
+        options.theta.as_degrees(),
+        f_r,
+        opt_t_sk,
+        opt_t_cr,
+        t_re_init,
+        t_cr_eq_init,
+        options.t_sk_t_cr_wg,
+        options.evap_load_wm2_min.as_watt_minutes_per_square_meter(),
+        options.sweat_rate_watt.as_watts_per_square_meter(),
+    ];
+    if !finite.iter().all(|x| x.is_finite()) {
+        return PhsResult::nan();
+    }
 
     // Body properties
     let a_dubois = body_surface_area_dubois(options.weight, options.height).as_square_meters();
@@ -632,23 +765,25 @@ pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
         // Clothing surface temperature (iterative)
         let p_sk = 0.6105 * exp(17.27 * t_sk / (t_sk + 237.3));
         let mut t_cl = tr + 0.1;
-
-        for _ in 0..100 {
-            // Radiative heat transfer coefficient
-            let h_r =
-                f_cl_r * aux_r * (pow(t_cl + 273.0, 4.0) - pow(tr + 273.0, 4.0)) / (t_cl - tr);
-
-            let t_cl_new = (fcl * (hc_dyn * tdb + h_r * tr) + t_sk / i_cl_dyn)
-                / (fcl * (hc_dyn + h_r) + 1.0 / i_cl_dyn);
-
+        let mut n_iterations = 0;
+        let h_r = loop {
+            let h_r = radiative_coefficient(f_cl_r, aux_r, t_cl, tr);
+            // Nude (`i_cl_dyn == 0`), the clothing surface is the skin.
+            let t_cl_new = if i_cl_dyn == 0.0 {
+                t_sk
+            } else {
+                (fcl * (hc_dyn * tdb + h_r * tr) + t_sk / i_cl_dyn)
+                    / (fcl * (hc_dyn + h_r) + 1.0 / i_cl_dyn)
+            };
             if (t_cl - t_cl_new).abs() <= 0.001 {
-                break;
+                break h_r;
             }
             t_cl = (t_cl + t_cl_new) / 2.0;
-        }
-
-        // Final h_r with converged t_cl
-        let h_r = f_cl_r * aux_r * (pow(t_cl + 273.0, 4.0) - pow(tr + 273.0, 4.0)) / (t_cl - tr);
+            n_iterations += 1;
+            if n_iterations > MAX_ITERATIONS {
+                return PhsResult::nan();
+            }
+        };
 
         // Heat flows
         let convection = fcl * hc_dyn * (t_cl - tdb);
@@ -690,8 +825,8 @@ pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
         // Core temperature (iterative)
         let d_storage = e_req - e_p + d_stored_eq;
         let mut t_cr_new = t_cr0;
-
-        for _ in 0..100 {
+        let mut n_iterations = 0;
+        loop {
             let mut t_sk_t_cr_wg_new = 0.3 - 0.09 * (t_cr_new - 36.8);
             t_sk_t_cr_wg_new = t_sk_t_cr_wg_new.clamp(0.1, 0.3);
 
@@ -706,6 +841,10 @@ pub fn phs(inputs: PhsInputs, options: PhsOptions) -> PhsResult {
                 break;
             }
             t_cr_new = (t_cr_new + t_cr_calc) / 2.0;
+            n_iterations += 1;
+            if n_iterations > MAX_ITERATIONS {
+                return PhsResult::nan();
+            }
         }
 
         // Rectal temperature
@@ -826,7 +965,8 @@ mod tests {
         let result = phs(
             inputs(40.0, 40.0, 0.3, 33.85, 2.5, 0.5, PhsPosture::Standing),
             PhsOptions::default(),
-        );
+        )
+        .unwrap();
 
         // Should not be NaN
         assert!(!result.t_re.as_celsius().is_nan());
@@ -847,9 +987,93 @@ mod tests {
         let result = phs(
             inputs(10.0, 40.0, 0.3, 50.0, 2.5, 0.5, PhsPosture::Standing), // tdb too cold
             PhsOptions::default(),
-        );
+        )
+        .unwrap();
 
         assert!(result.t_re.as_celsius().is_nan());
+    }
+
+    #[test]
+    fn phs_rejects_what_upstream_rejects() {
+        let ok = inputs(40.0, 40.0, 0.3, 33.85, 2.5, 0.5, PhsPosture::Standing);
+        let with = |options: PhsOptions| phs(ok, options).unwrap_err();
+        assert_eq!(
+            with(PhsOptions {
+                height: Length::from_meters(0.0),
+                ..Default::default()
+            }),
+            PhsError::NonPositiveHeight
+        );
+        assert_eq!(
+            with(PhsOptions {
+                i_mst: -0.1,
+                ..Default::default()
+            }),
+            PhsError::NonPositiveMoisturePermeability
+        );
+        assert_eq!(
+            with(PhsOptions {
+                weight: Mass::from_kilograms(1000.5),
+                ..Default::default()
+            }),
+            PhsError::WeightOutOfRange
+        );
+        assert_eq!(
+            with(PhsOptions {
+                t_sk_t_cr_wg: 1.5,
+                ..Default::default()
+            }),
+            PhsError::SkinCoreWeightOutOfRange
+        );
+        let mut negative_met = ok;
+        negative_met.met = MetabolicRate::from_met(-1000.0);
+        assert_eq!(
+            phs(negative_met, PhsOptions::default()).unwrap_err(),
+            PhsError::NonPositiveMetabolicRate
+        );
+    }
+
+    #[test]
+    fn phs_non_finite_input_is_nan() {
+        let result = phs(
+            inputs(
+                40.0,
+                f64::INFINITY,
+                0.3,
+                33.85,
+                2.5,
+                0.5,
+                PhsPosture::Standing,
+            ),
+            PhsOptions {
+                limit_inputs: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(result.t_re.as_celsius().is_nan());
+        assert_eq!(result.d_lim_t_re, None);
+    }
+
+    #[test]
+    fn phs_tiny_weight_does_not_converge_and_is_nan() {
+        let result = phs(
+            inputs(40.0, 40.0, 0.3, 33.85, 2.5, 0.5, PhsPosture::Standing),
+            PhsOptions {
+                weight: Mass::from_kilograms(1e-300),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(result.t_cr.as_celsius().is_nan());
+    }
+
+    #[test]
+    fn radiative_coefficient_is_finite_at_equal_temperatures() {
+        let h_r = radiative_coefficient(0.97, 5.67e-8 * 0.77, 35.0, 35.0);
+        // Limit of (a⁴ − b⁴)/(a − b) at a = b is 4a³.
+        let expected = 0.97 * 5.67e-8 * 0.77 * 4.0 * 308.0_f64.powi(3);
+        assert!((h_r - expected).abs() < 1e-12 * expected, "h_r = {h_r}");
     }
 
     #[test]
@@ -862,7 +1086,8 @@ mod tests {
         let result = phs(
             inputs(35.0, 35.0, 0.5, 50.0, 2.0, 0.5, PhsPosture::Standing),
             options,
-        );
+        )
+        .unwrap();
 
         assert!(!result.t_re.as_celsius().is_nan());
         assert!(result.t_re.as_celsius() > 36.0);

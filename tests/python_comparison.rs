@@ -1926,7 +1926,7 @@ fn test_banded_indices_at_exact_edges() {
                 "{label}: upstream changed"
             );
             assert_eq!(
-                Some(rust.discomfort.as_str()),
+                rust.discomfort.map(|d| d.as_str()),
                 py_category.as_deref(),
                 "{label}: Rust category differs from Python's"
             );
@@ -2192,13 +2192,16 @@ fn test_sports_risk_level_floor_nudge_and_ceiling() {
                  input inside the window"
             );
 
-            let rust = sports_heat_stress_risk(SportsHeatStressRiskInputs {
-                tdb: Temperature::from_celsius(tdb),
-                tr: Temperature::from_celsius(tr),
-                rh: Humidity::from_percent(rh),
-                vr: Speed::from_meters_per_second(vr),
-                sport: Sports::RUNNING,
-            })
+            let rust = sports_heat_stress_risk(
+                SportsHeatStressRiskInputs {
+                    tdb: Temperature::from_celsius(tdb),
+                    tr: Temperature::from_celsius(tr),
+                    rh: Humidity::from_percent(rh),
+                    vr: Speed::from_meters_per_second(vr),
+                    sport: Sports::RUNNING,
+                },
+                Default::default(),
+            )
             .unwrap_or_else(|e| panic!("{label}: Rust returned {e}"));
 
             assert_eq!(
@@ -2209,7 +2212,7 @@ fn test_sports_risk_level_floor_nudge_and_ceiling() {
 
             let py_recommendation = extract_category(&py_result.getattr("recommendation").unwrap());
             assert_eq!(
-                Some(rust.recommendation),
+                rust.recommendation,
                 py_recommendation.as_deref(),
                 "{label}: recommendation differs"
             );
@@ -3534,8 +3537,8 @@ fn test_compare_humidex() {
 
             assert_abs_diff_eq!(rust_result.humidex, py_humidex, epsilon = 0.1);
             assert_eq!(
-                rust_result.discomfort.as_str(),
-                py_discomfort,
+                rust_result.discomfort.map(|d| d.as_str()),
+                Some(py_discomfort.as_str()),
                 "humidex discomfort mismatch at tdb={} rh={}",
                 tdb,
                 rh,
@@ -3584,8 +3587,8 @@ fn test_compare_humidex_masterson() {
 
             assert_abs_diff_eq!(rust_result.humidex, py_humidex, epsilon = 0.2);
             assert_eq!(
-                rust_result.discomfort.as_str(),
-                py_discomfort,
+                rust_result.discomfort.map(|d| d.as_str()),
+                Some(py_discomfort.as_str()),
                 "humidex (masterson) discomfort mismatch at tdb={} rh={}",
                 tdb,
                 rh,
@@ -5107,7 +5110,8 @@ fn test_phs_iso2023_comparison() {
                     posture: rust_posture,
                 },
                 PhsOptions::default(),
-            );
+            )
+            .expect("valid PHS inputs");
 
             println!(
                 "  Python - t_re: {:.1}°C, t_sk: {:.1}°C, t_cr: {:.1}°C, d_lim_50: {:.0} min",
@@ -5181,7 +5185,8 @@ fn test_phs_iso2004_comparison() {
                 posture: PhsPosture::Standing,
             },
             options,
-        );
+        )
+        .expect("valid PHS inputs");
 
         println!(
             "  Python - t_re: {:.1}°C, t_sk: {:.1}°C, t_cr: {:.1}°C",
@@ -5244,7 +5249,8 @@ fn test_phs_short_duration() {
                 posture: PhsPosture::Standing,
             },
             options,
-        );
+        )
+        .expect("valid PHS inputs");
 
         println!(
             "  Python - t_re: {:.1}°C, sweat_loss: {:.0} g",
@@ -5336,7 +5342,8 @@ fn test_phs_minute_one_skin_temperature_special_case() {
                         round_output: false,
                         ..Default::default()
                     },
-                );
+                )
+                .expect("valid PHS inputs");
 
                 // Plain `assert!` rather than `assert_abs_diff_eq!` so the failure names
                 // the model and duration that diverged.
@@ -5445,13 +5452,16 @@ fn test_sports_heat_stress_risk_comparison() {
                 .unwrap();
 
             // Call Rust
-            let rust_result = sports_heat_stress_risk(SportsHeatStressRiskInputs {
-                tdb: Temperature::from_celsius(*tdb),
-                tr: Temperature::from_celsius(*tr),
-                rh: Humidity::from_percent(*rh),
-                vr: Speed::from_meters_per_second(*vr),
-                sport: *rust_sport,
-            })
+            let rust_result = sports_heat_stress_risk(
+                SportsHeatStressRiskInputs {
+                    tdb: Temperature::from_celsius(*tdb),
+                    tr: Temperature::from_celsius(*tr),
+                    rh: Humidity::from_percent(*rh),
+                    vr: Speed::from_meters_per_second(*vr),
+                    sport: *rust_sport,
+                },
+                Default::default(),
+            )
             .expect("none of the fixed test cases have a NaN tdb");
 
             println!(
@@ -5479,55 +5489,166 @@ fn test_sports_heat_stress_risk_comparison() {
                 py_t_extreme,
                 epsilon = 0.5
             );
-            assert_eq!(rust_result.recommendation, py_recommendation.as_str());
+            assert_eq!(rust_result.recommendation, Some(py_recommendation.as_str()));
         }
     });
 }
 
-/// A NaN `tdb` leaves every risk-band comparison false on both sides: Python raises
-/// `ValueError("Risk level could not be determined due to NaN thresholds.")`
-/// (`sports_heat_stress_risk.py:372-373`) and Rust must return
-/// `Err(SportsHeatStressRiskError::NanRiskLevel)` at the same point, rather than the two
-/// disagreeing about whether the inputs are even determinate.
+/// A NaN or infinite `tdb`, `tr`, `rh` or `vr` gives NaN for every output on both sides,
+/// `recommendation` included (upstream #524). Each case is upstream's own fixture.
 #[test]
-fn test_sports_heat_stress_risk_nan_tdb_matches_python_raise() {
+fn test_sports_heat_stress_risk_non_finite_input_matches_python() {
+    use thermalcomfort::models::sports_heat_stress_risk::{Sports, sports_heat_stress_risk};
+
+    Python::attach(|py| {
+        let sports_mod = import_reference(py, "pythermalcomfort.models.sports_heat_stress_risk")
+            .expect("Failed to import sports_heat_stress_risk module");
+        let py_func = sports_mod.getattr("sports_heat_stress_risk").unwrap();
+        let py_sport = sports_mod
+            .getattr("Sports")
+            .unwrap()
+            .getattr("WALKING")
+            .unwrap();
+
+        let valid = [30.5, 30.5, 28.9, 4.38];
+        let mut cases = Vec::new();
+        for index in 0..4 {
+            cases.push((index, f64::NAN));
+        }
+        for (index, bad) in [
+            (0, f64::INFINITY),
+            (0, f64::NEG_INFINITY),
+            (1, f64::INFINITY),
+            (1, f64::NEG_INFINITY),
+            (3, f64::INFINITY),
+        ] {
+            cases.push((index, bad));
+        }
+
+        for (index, bad) in cases {
+            let mut x = valid;
+            x[index] = bad;
+            let label = format!("sports_heat_stress_risk{x:?}");
+            let kwargs = [("sport", py_sport.clone())].into_py_dict(py).unwrap();
+            let py_result = py_func
+                .call((x[0], x[1], x[2], x[3]), Some(&kwargs))
+                .unwrap_or_else(|e| panic!("{label}: python raised {e}"));
+            for field in ["risk_level_interpolated", "t_medium", "t_high", "t_extreme"] {
+                assert!(
+                    py_f64(&py_result, field).is_nan(),
+                    "{label}: python {field}"
+                );
+            }
+            assert_eq!(
+                extract_category(&py_result.getattr("recommendation").unwrap()),
+                None,
+                "{label}: python recommendation"
+            );
+
+            let rust = sports_heat_stress_risk(
+                SportsHeatStressRiskInputs {
+                    tdb: Temperature::from_celsius(x[0]),
+                    tr: Temperature::from_celsius(x[1]),
+                    rh: Humidity::from_percent(x[2]),
+                    vr: Speed::from_meters_per_second(x[3]),
+                    sport: Sports::WALKING,
+                },
+                Default::default(),
+            )
+            .unwrap_or_else(|e| panic!("{label}: rust returned {e}"));
+            assert!(rust.risk_level_interpolated.is_nan(), "{label}");
+            assert!(rust.t_medium.as_celsius().is_nan(), "{label}");
+            assert!(rust.t_high.as_celsius().is_nan(), "{label}");
+            assert!(rust.t_extreme.as_celsius().is_nan(), "{label}");
+            assert_eq!(rust.recommendation, None, "{label}");
+        }
+    });
+}
+
+/// `round_output=False` against upstream at its own fixture points: below 23 °C,
+/// between the thresholds, above `t_extreme`, exactly at the unrounded `t_extreme` (where
+/// level 4 starts) and just below it, and far above (the 4.9 cap). Exact equality: the
+/// thresholds come from the same brentq over the same PHS kernel.
+#[test]
+fn test_sports_heat_stress_risk_unrounded_matches_python() {
     use thermalcomfort::models::sports_heat_stress_risk::{
-        Sports, SportsHeatStressRiskError, sports_heat_stress_risk,
+        Sports, SportsHeatStressRiskOptions, sports_heat_stress_risk,
     };
 
     Python::attach(|py| {
         let sports_mod = import_reference(py, "pythermalcomfort.models.sports_heat_stress_risk")
             .expect("Failed to import sports_heat_stress_risk module");
-        let py_sports_class = sports_mod
+        let py_func = sports_mod.getattr("sports_heat_stress_risk").unwrap();
+        let py_sport = sports_mod
             .getattr("Sports")
-            .expect("Failed to get Sports class");
-        let py_func = sports_mod
-            .getattr("sports_heat_stress_risk")
-            .expect("Failed to get sports_heat_stress_risk function");
-        let py_sport = py_sports_class.getattr("RUNNING").unwrap();
+            .unwrap()
+            .getattr("RUNNING")
+            .unwrap();
+        let (tr, rh, vr) = (35.0, 70.0, 2.0);
 
-        let kwargs = pyo3::types::PyDict::new(py);
-        kwargs.set_item("tdb", f64::NAN).unwrap();
-        kwargs.set_item("tr", 35.0).unwrap();
-        kwargs.set_item("rh", 40.0).unwrap();
-        kwargs.set_item("vr", 0.1).unwrap();
-        kwargs.set_item("sport", py_sport).unwrap();
-        let py_call = py_func.call((), Some(&kwargs));
+        let call = |tdb: f64, round_output: bool| {
+            let kwargs = [
+                ("sport", py_sport.clone()),
+                (
+                    "round_output",
+                    PyBool::new(py, round_output).to_owned().into_any(),
+                ),
+            ]
+            .into_py_dict(py)
+            .unwrap();
+            let py_result = py_func
+                .call((tdb, tr, rh, vr), Some(&kwargs))
+                .unwrap_or_else(|e| panic!("tdb={tdb}: python raised {e}"));
+            let rust = sports_heat_stress_risk(
+                SportsHeatStressRiskInputs {
+                    tdb: Temperature::from_celsius(tdb),
+                    tr: Temperature::from_celsius(tr),
+                    rh: Humidity::from_percent(rh),
+                    vr: Speed::from_meters_per_second(vr),
+                    sport: Sports::RUNNING,
+                },
+                SportsHeatStressRiskOptions { round_output },
+            )
+            .unwrap_or_else(|e| panic!("tdb={tdb}: rust returned {e}"));
+            (py_result, rust)
+        };
 
-        match py_call {
-            Err(e) if e.is_instance_of::<PyValueError>(py) => {}
-            Err(e) => panic!("python raised an unexpected error: {e}"),
-            Ok(result) => panic!("python did not raise for a NaN tdb: {result:?}"),
+        let (py_35, _) = call(35.0, false);
+        let t_extreme = py_f64(&py_35, "t_extreme");
+        assert_ne!(
+            t_extreme,
+            (t_extreme * 10.0).round() / 10.0,
+            "upstream's unrounded t_extreme is a round number; pick another fixture"
+        );
+
+        for tdb in [20.0, 30.0, 35.0, 45.0, t_extreme - 1e-6, t_extreme, 60.0] {
+            for round_output in [false, true] {
+                let label = format!("tdb={tdb} round_output={round_output}");
+                let (py_result, rust) = call(tdb, round_output);
+                let rust_values = [
+                    rust.risk_level_interpolated,
+                    rust.t_medium.as_celsius(),
+                    rust.t_high.as_celsius(),
+                    rust.t_extreme.as_celsius(),
+                ];
+                for (field, rust_value) in
+                    ["risk_level_interpolated", "t_medium", "t_high", "t_extreme"]
+                        .into_iter()
+                        .zip(rust_values)
+                {
+                    let py_value = py_f64(&py_result, field);
+                    assert!(
+                        (rust_value - py_value).abs() <= 1e-9,
+                        "{label}: {field} rust {rust_value}, python {py_value}"
+                    );
+                }
+                assert_eq!(
+                    rust.recommendation,
+                    extract_category(&py_result.getattr("recommendation").unwrap()).as_deref(),
+                    "{label}: recommendation"
+                );
+            }
         }
-
-        let rust_result = sports_heat_stress_risk(SportsHeatStressRiskInputs {
-            tdb: Temperature::from_celsius(f64::NAN),
-            tr: Temperature::from_celsius(35.0),
-            rh: Humidity::from_percent(40.0),
-            vr: Speed::from_meters_per_second(0.1),
-            sport: Sports::RUNNING,
-        });
-        assert_eq!(rust_result, Err(SportsHeatStressRiskError::NanRiskLevel));
     });
 }
 
@@ -7312,7 +7433,7 @@ fn test_gagge_models_return_nan_for_non_finite_inputs() {
                     assert!(value.is_nan(), "{label}: rust {field} = {value}");
                 }
 
-                let py_set = py_call_kw(&models, "set_tmp", &nums, &[("limit_inputs", false)], &[])
+                let py_set = py_call_kw(&models, "set_tmp", &nums, &[], &[])
                     .unwrap_or_else(|e| panic!("{label}: set_tmp raised: {e}"));
                 assert!(py_f64(&py_set, "set").is_nan(), "{label}: py set_tmp");
                 let rust_set = set_tmp(
@@ -7324,10 +7445,7 @@ fn test_gagge_models_return_nan_for_non_finite_inputs() {
                         met: inputs.met,
                         clo: inputs.clo,
                     },
-                    thermalcomfort::models::SetOptions {
-                        limit_inputs: false,
-                        ..Default::default()
-                    },
+                    thermalcomfort::models::SetOptions::default(),
                 );
                 assert!(rust_set.as_celsius().is_nan(), "{label}: rust set_tmp");
 
@@ -7447,7 +7565,6 @@ fn test_gagge_wettedness_cap_is_continuous() {
                 },
                 SetOptions {
                     round_output: false,
-                    limit_inputs: false,
                     ..Default::default()
                 },
             )
@@ -7948,5 +8065,480 @@ fn test_unit_system_matches_upstream_units_converter() {
                 epsilon = 1e-12
             );
         }
+    });
+}
+
+// ---------------------------------------------------------------------------------------
+// Fixtures introduced by pythermalcomfort 4.9.0. Each pins the behaviour that release
+// changed, against upstream's own fixture inputs and the live reference.
+// ---------------------------------------------------------------------------------------
+
+/// PHS outputs in upstream's field order; exposure limits in minutes, `None` as NaN.
+const PHS_OUTPUTS: [&str; 11] = [
+    "t_re",
+    "t_sk",
+    "t_cr",
+    "t_cr_eq",
+    "t_sk_t_cr_wg",
+    "d_lim_loss_50",
+    "d_lim_loss_95",
+    "d_lim_t_re",
+    "sweat_rate_watt",
+    "sweat_loss_g",
+    "evap_load_wm2_min",
+];
+
+fn phs_values(r: &thermalcomfort::models::PhsResult) -> [f64; 11] {
+    let minutes = |d: Option<Duration>| d.map_or(f64::NAN, |d| d.as_secs_f64() / 60.0);
+    [
+        r.t_re.as_celsius(),
+        r.t_sk.as_celsius(),
+        r.t_cr.as_celsius(),
+        r.t_cr_eq.as_celsius(),
+        r.t_sk_t_cr_wg,
+        minutes(r.d_lim_loss_50),
+        minutes(r.d_lim_loss_95),
+        minutes(r.d_lim_t_re),
+        r.sweat_rate_watt.as_watts_per_square_meter(),
+        r.sweat_loss_g.as_grams(),
+        r.evap_load_wm2_min.as_watt_minutes_per_square_meter(),
+    ]
+}
+
+/// Upstream's PHS test point, `tdb=40, tr=40, rh=33.85, v=0.3, met=2.5, clo=0.5`, with
+/// `overrides` applied to both sides by upstream's parameter name.
+fn phs_both<'py>(
+    models: &Bound<'py, PyModule>,
+    model: Iso7933Model,
+    overrides: &[(&str, f64)],
+    limit_inputs: bool,
+) -> (
+    PyResult<Bound<'py, PyAny>>,
+    Result<thermalcomfort::models::PhsResult, thermalcomfort::models::PhsError>,
+) {
+    let mut nums = vec![
+        ("tdb", 40.0),
+        ("tr", 40.0),
+        ("v", 0.3),
+        ("rh", 33.85),
+        ("met", 2.5),
+        ("clo", 0.5),
+    ];
+    for &(name, value) in overrides {
+        match nums.iter_mut().find(|(n, _)| *n == name) {
+            Some(slot) => slot.1 = value,
+            None => nums.push((name, value)),
+        }
+    }
+    let get = |name: &str| nums.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+    let py_model = match model {
+        Iso7933Model::Iso2004 => "7933-2004",
+        Iso7933Model::Iso2023 => "7933-2023",
+    };
+    let py = py_call_kw(
+        models,
+        "phs",
+        &nums,
+        &[("limit_inputs", limit_inputs), ("round_output", false)],
+        &[("posture", "standing"), ("model", py_model)],
+    );
+
+    let mut options = PhsOptions {
+        model,
+        limit_inputs,
+        round_output: false,
+        ..Default::default()
+    };
+    for &(name, value) in overrides {
+        match name {
+            "tdb" | "tr" | "v" | "rh" | "met" | "clo" => {}
+            "wme" => options.wme = MetabolicRate::from_met(value),
+            "t_sk" => options.t_sk = Temperature::from_celsius(value),
+            "t_cr" => options.t_cr = Temperature::from_celsius(value),
+            "t_re" => options.t_re = Some(Temperature::from_celsius(value)),
+            "t_cr_eq" => options.t_cr_eq = Some(Temperature::from_celsius(value)),
+            "t_sk_t_cr_wg" => options.t_sk_t_cr_wg = value,
+            "sweat_rate_watt" => {
+                options.sweat_rate_watt =
+                    thermalcomfort::HeatFluxDensity::from_watts_per_square_meter(value)
+            }
+            "evap_load_wm2_min" => {
+                options.evap_load_wm2_min =
+                    thermalcomfort::HeatPerArea::from_watt_minutes_per_square_meter(value)
+            }
+            "weight" => options.weight = thermalcomfort::Mass::from_kilograms(value),
+            "height" => options.height = Length::from_meters(value),
+            "i_mst" => options.i_mst = value,
+            "a_p" => options.a_p = value,
+            "walk_sp" => options.walk_sp = Speed::from_meters_per_second(value),
+            "theta" => options.theta = Angle::from_degrees(value),
+            "f_r" => options.f_r = Some(value),
+            other => panic!("unmapped PHS parameter {other}"),
+        }
+    }
+    let rust = phs(
+        PhsInputs {
+            tdb: Temperature::from_celsius(get("tdb").unwrap()),
+            tr: Temperature::from_celsius(get("tr").unwrap()),
+            v: Speed::from_meters_per_second(get("v").unwrap()),
+            rh: Humidity::from_percent(get("rh").unwrap()),
+            met: MetabolicRate::from_met(get("met").unwrap()),
+            clo: ClothingInsulation::from_clo(get("clo").unwrap()),
+            posture: PhsPosture::Standing,
+        },
+        options,
+    );
+    (py, rust)
+}
+
+/// 4.9.0 raises `ValueError` for a `height`, `i_mst` or `met` of 0 or below (upstream
+/// #523); the older checks on weight and the carried-over state are here too. Rust must
+/// reject exactly these, with the variant naming the same check.
+#[test]
+fn test_phs_rejects_what_upstream_rejects() {
+    use thermalcomfort::models::PhsError;
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        let cases = [
+            ("height", 0.0, PhsError::NonPositiveHeight),
+            ("height", -1.0, PhsError::NonPositiveHeight),
+            ("i_mst", 0.0, PhsError::NonPositiveMoisturePermeability),
+            ("i_mst", -1.0, PhsError::NonPositiveMoisturePermeability),
+            ("met", 0.0, PhsError::NonPositiveMetabolicRate),
+            ("met", -1.0, PhsError::NonPositiveMetabolicRate),
+            ("met", -1000.0, PhsError::NonPositiveMetabolicRate),
+            ("weight", 0.0, PhsError::WeightOutOfRange),
+            ("weight", 1000.5, PhsError::WeightOutOfRange),
+            ("weight", f64::INFINITY, PhsError::WeightOutOfRange),
+            ("sweat_rate_watt", -1.0, PhsError::NegativeSweatRate),
+            ("evap_load_wm2_min", -1.0, PhsError::NegativeEvaporativeLoad),
+            ("t_sk_t_cr_wg", -0.1, PhsError::SkinCoreWeightOutOfRange),
+            ("t_sk_t_cr_wg", 1.1, PhsError::SkinCoreWeightOutOfRange),
+        ];
+        for (name, value, expected) in cases {
+            let label = format!("phs {name}={value}");
+            let (py_call, rust) = phs_both(&models, Iso7933Model::Iso2023, &[(name, value)], false);
+            match py_call {
+                Err(e) if e.is_instance_of::<PyValueError>(py) => {}
+                Err(e) => panic!("{label}: python raised an unexpected error: {e}"),
+                Ok(_) => panic!("{label}: python accepted it"),
+            }
+            assert_eq!(rust, Err(expected), "{label}");
+        }
+        // Just inside each bound, both accept.
+        for (name, value) in [("height", 1e-3), ("i_mst", 1e-3), ("weight", 1000.0)] {
+            let (py_call, rust) = phs_both(&models, Iso7933Model::Iso2023, &[(name, value)], false);
+            py_call.unwrap_or_else(|e| panic!("phs {name}={value}: python raised {e}"));
+            rust.unwrap_or_else(|e| panic!("phs {name}={value}: rust rejected it: {e}"));
+        }
+    });
+}
+
+/// A NaN or infinite input gives NaN for every output, and the call returns (upstream
+/// #524). Upstream's own parameter list, under both editions.
+#[test]
+fn test_phs_non_finite_input_is_nan() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        let mut cases = Vec::new();
+        for name in [
+            "tdb",
+            "tr",
+            "v",
+            "rh",
+            "met",
+            "clo",
+            "wme",
+            "t_sk",
+            "t_cr",
+            "t_re",
+            "t_cr_eq",
+            "sweat_rate_watt",
+            "evap_load_wm2_min",
+        ] {
+            cases.push((name, f64::NAN));
+            cases.push((name, f64::INFINITY));
+        }
+        for name in [
+            "t_sk_t_cr_wg",
+            "weight",
+            "height",
+            "i_mst",
+            "a_p",
+            "walk_sp",
+            "theta",
+            "f_r",
+        ] {
+            cases.push((name, f64::NAN));
+        }
+        for model in [Iso7933Model::Iso2004, Iso7933Model::Iso2023] {
+            for &(name, value) in &cases {
+                let label = format!("phs {model:?} {name}={value}");
+                let (py_call, rust) = phs_both(&models, model, &[(name, value)], false);
+                let py_result = py_call.unwrap_or_else(|e| panic!("{label}: python raised {e}"));
+                let rust = rust.unwrap_or_else(|e| panic!("{label}: rust rejected it: {e}"));
+                for (field, rust_value) in PHS_OUTPUTS.iter().zip(phs_values(&rust)) {
+                    assert!(
+                        py_f64(&py_result, field).is_nan(),
+                        "{label}: python {field}"
+                    );
+                    assert!(rust_value.is_nan(), "{label}: rust {field} = {rust_value}");
+                }
+            }
+        }
+    });
+}
+
+/// A temperature loop that never converges, as at `weight = 1e-300`, gives NaN where
+/// it used to never return (upstream #524).
+#[test]
+fn test_phs_non_convergence_is_nan() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        for model in [Iso7933Model::Iso2004, Iso7933Model::Iso2023] {
+            let (py_call, rust) = phs_both(&models, model, &[("weight", 1e-300)], false);
+            let py_result = py_call.unwrap();
+            let rust = rust.unwrap();
+            for (field, rust_value) in PHS_OUTPUTS.iter().zip(phs_values(&rust)) {
+                assert!(
+                    py_f64(&py_result, field).is_nan(),
+                    "{model:?}: python {field}"
+                );
+                assert!(
+                    rust_value.is_nan(),
+                    "{model:?}: rust {field} = {rust_value}"
+                );
+            }
+        }
+    });
+}
+
+/// `clo = 0` takes the nude branch of the clothing-surface loop (upstream #523): it
+/// returns a value with `limit_inputs` off, and is still masked with it on. The branch
+/// needs `i_cl_dyn` to come out exactly 0.0, so this compares every field unrounded.
+#[test]
+fn test_phs_zero_clo_matches_python() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        for model in [Iso7933Model::Iso2004, Iso7933Model::Iso2023] {
+            for (v, walk_sp) in [(0.3, 0.0), (1.5, 0.0), (0.3, 1.0)] {
+                let label = format!("phs {model:?} clo=0 v={v} walk_sp={walk_sp}");
+                let overrides = [("clo", 0.0), ("v", v), ("walk_sp", walk_sp)];
+                let (py_call, rust) = phs_both(&models, model, &overrides, false);
+                let py_result = py_call.unwrap_or_else(|e| panic!("{label}: python raised {e}"));
+                let rust = rust.unwrap();
+                for (field, rust_value) in PHS_OUTPUTS.iter().zip(phs_values(&rust)) {
+                    let py_value = py_f64(&py_result, field);
+                    assert!(py_value.is_finite(), "{label}: python {field} = {py_value}");
+                    assert!(
+                        (rust_value - py_value).abs() <= 1e-9 * py_value.abs().max(1.0),
+                        "{label}: {field} rust {rust_value}, python {py_value}"
+                    );
+                }
+            }
+            let (py_call, rust) = phs_both(&models, model, &[("clo", 0.0)], true);
+            assert!(py_f64(&py_call.unwrap(), "t_re").is_nan());
+            assert!(rust.unwrap().t_re.as_celsius().is_nan());
+        }
+    });
+}
+
+/// The point upstream found where the threshold search evaluates PHS with the clothing
+/// temperature equal to the radiant temperature, which divided by zero before 4.9.0
+/// (upstream #563).
+#[test]
+fn test_sports_heat_stress_risk_at_the_radiative_singularity() {
+    use thermalcomfort::models::sports_heat_stress_risk::{Sports, sports_heat_stress_risk};
+    Python::attach(|py| {
+        let sports_mod =
+            import_reference(py, "pythermalcomfort.models.sports_heat_stress_risk").unwrap();
+        let py_sport = sports_mod
+            .getattr("Sports")
+            .unwrap()
+            .getattr("WALKING")
+            .unwrap();
+        let (tdb, tr, rh, vr) = (
+            30.507156372070312,
+            39.107154846191406,
+            28.9486083984375,
+            4.38,
+        );
+        let kwargs = [("sport", py_sport)].into_py_dict(py).unwrap();
+        let py_result = sports_mod
+            .getattr("sports_heat_stress_risk")
+            .unwrap()
+            .call((tdb, tr, rh, vr), Some(&kwargs))
+            .unwrap();
+        let rust = sports_heat_stress_risk(
+            SportsHeatStressRiskInputs {
+                tdb: Temperature::from_celsius(tdb),
+                tr: Temperature::from_celsius(tr),
+                rh: Humidity::from_percent(rh),
+                vr: Speed::from_meters_per_second(vr),
+                sport: Sports::WALKING,
+            },
+            Default::default(),
+        )
+        .unwrap();
+        for (field, rust_value) in [
+            ("risk_level_interpolated", rust.risk_level_interpolated),
+            ("t_medium", rust.t_medium.as_celsius()),
+            ("t_high", rust.t_high.as_celsius()),
+            ("t_extreme", rust.t_extreme.as_celsius()),
+        ] {
+            let py_value = py_f64(&py_result, field);
+            assert!(py_value.is_finite(), "python {field} = {py_value}");
+            assert!(
+                (rust_value - py_value).abs() <= 1e-9,
+                "{field}: rust {rust_value}, python {py_value}"
+            );
+        }
+    });
+}
+
+/// Each point is outside one ASHRAE 55 range that `set_tmp` applied up to 4.8.1, so
+/// each was NaN then (upstream #580). Upstream's own fixture and expected values, plus
+/// its outdoors-in-the-sun case.
+#[test]
+fn test_set_tmp_outside_ashrae55_ranges_matches_python() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        let points = [
+            // tdb, tr, v, met, clo, upstream's expected SET
+            (41.0, 20.0, 0.1, 1.1, 0.5, 33.8),
+            (20.0, 41.0, 0.1, 1.1, 0.5, 30.0),
+            (20.0, 20.0, 2.1, 1.1, 0.5, 13.0),
+            (20.0, 20.0, 0.1, 0.7, 0.5, 17.3),
+            (20.0, 20.0, 0.1, 1.1, 2.1, 29.8),
+            (39.0, 39.0, 0.1, 3.9, 1.9, 46.6),
+        ];
+        let sun = (30.0, 55.0, 0.5, 1.2, 0.5, 35.4);
+        for (tdb, tr, v, met, clo, expected) in points.into_iter().chain([sun]) {
+            let rh = 50.0;
+            let label = format!("set_tmp({tdb}, {tr}, {v}, {rh}, {met}, {clo})");
+            let py_set = py_f64(
+                &py_call_kw(
+                    &models,
+                    "set_tmp",
+                    &[
+                        ("tdb", tdb),
+                        ("tr", tr),
+                        ("v", v),
+                        ("rh", rh),
+                        ("met", met),
+                        ("clo", clo),
+                    ],
+                    &[],
+                    &[],
+                )
+                .unwrap(),
+                "set",
+            );
+            let rust = set_tmp(
+                SetInputs {
+                    tdb: Temperature::from_celsius(tdb),
+                    tr: Temperature::from_celsius(tr),
+                    v: Speed::from_meters_per_second(v),
+                    rh: Humidity::from_percent(rh),
+                    met: MetabolicRate::from_met(met),
+                    clo: ClothingInsulation::from_clo(clo),
+                },
+                Default::default(),
+            )
+            .as_celsius();
+            assert_eq!(py_set, expected, "{label}: upstream changed");
+            assert!(
+                (rust - py_set).abs() < 1e-9,
+                "{label}: rust {rust}, python {py_set}"
+            );
+        }
+    });
+}
+
+/// A NaN input gives a NaN humidex and no discomfort category, where 4.8.1 reported
+/// "Heat stroke probable" (upstream #522).
+#[test]
+fn test_humidex_nan_input_has_no_category() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models").unwrap();
+        for (model, py_model) in [
+            (HumidexModel::Rana, "rana"),
+            (HumidexModel::Masterson, "masterson"),
+        ] {
+            for (tdb, rh) in [(30.0, f64::NAN), (f64::NAN, 50.0)] {
+                let label = format!("humidex {py_model} tdb={tdb} rh={rh}");
+                let py_result = py_call_kw(
+                    &models,
+                    "humidex",
+                    &[("tdb", tdb), ("rh", rh)],
+                    &[],
+                    &[("model", py_model)],
+                )
+                .unwrap();
+                assert!(py_f64(&py_result, "humidex").is_nan(), "{label}");
+                assert_eq!(
+                    extract_category(&py_result.getattr("discomfort").unwrap()),
+                    None,
+                    "{label}: python discomfort"
+                );
+                let rust = humidex(
+                    Temperature::from_celsius(tdb),
+                    Humidity::from_percent(rh),
+                    HumidexOptions {
+                        model,
+                        ..Default::default()
+                    },
+                );
+                assert!(rust.humidex.is_nan(), "{label}");
+                assert_eq!(rust.discomfort, None, "{label}");
+            }
+        }
+    });
+}
+
+/// A NaN outdoor temperature gives NaN, where 4.8.1 returned the warm-range 0.46 clo
+/// (upstream #522).
+#[test]
+fn test_clo_tout_nan_input_is_nan() {
+    Python::attach(|py| {
+        let clothing = import_reference(py, "pythermalcomfort.models").unwrap();
+        let py_clo = py_f64(
+            &py_call_kw(&clothing, "clo_tout", &[("tout", f64::NAN)], &[], &[]).unwrap(),
+            "clo_tout",
+        );
+        assert!(py_clo.is_nan(), "python clo_tout = {py_clo}");
+        let rust = thermalcomfort::utilities::clo_tout(Temperature::from_celsius(f64::NAN));
+        assert!(rust.as_clo().is_nan(), "rust clo_tout = {}", rust.as_clo());
+    });
+}
+
+/// `clo_individual_garment_groups` (upstream #478): the same headings and garments, in
+/// the same order, and every garment of the table in exactly one group.
+#[test]
+fn test_clo_individual_garment_groups_match_python() {
+    use thermalcomfort::utilities::CLO_INDIVIDUAL_GARMENT_GROUPS;
+    Python::attach(|py| {
+        let utils = import_reference(py, "pythermalcomfort.utilities").unwrap();
+        let py_groups: Vec<(String, Vec<String>)> = utils
+            .getattr("clo_individual_garment_groups")
+            .unwrap()
+            .call_method0("items")
+            .and_then(|i| py.get_type::<pyo3::types::PyList>().call1((i,)))
+            .and_then(|l| l.extract())
+            .unwrap();
+        let rust_groups: Vec<(String, Vec<String>)> = CLO_INDIVIDUAL_GARMENT_GROUPS
+            .iter()
+            .map(|(h, gs)| (h.to_string(), gs.iter().map(|g| g.to_string()).collect()))
+            .collect();
+        assert_eq!(rust_groups, py_groups);
+
+        let mut grouped: Vec<&str> = CLO_INDIVIDUAL_GARMENT_GROUPS
+            .iter()
+            .flat_map(|(_, gs)| gs.iter().copied())
+            .collect();
+        let mut table: Vec<&str> = CLO_INDIVIDUAL_GARMENTS.iter().map(|(n, _)| *n).collect();
+        grouped.sort_unstable();
+        table.sort_unstable();
+        assert_eq!(grouped, table);
     });
 }

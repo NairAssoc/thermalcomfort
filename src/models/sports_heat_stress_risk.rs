@@ -23,14 +23,14 @@
 //! - Sports Medicine Australia heat policy framework
 //! - ISO 7933 (PHS model used internally)
 
-use crate::models::phs::{Iso7933Model, PhsInputs, PhsOptions, PhsPosture, phs};
+use crate::models::phs::{Iso7933Model, PhsInputs, PhsOptions, PhsPosture, phs_unvalidated};
 use crate::numerical::brentq;
 use crate::utilities::{np_maximum, py_min, round_to_exact_decimal, whole_minutes};
 use crate::{ClothingInsulation, Humidity, MetabolicRate, Speed, Temperature};
 use core::time::Duration;
 
 /// The comfort inputs to [`sports_heat_stress_risk`]: pythermalcomfort requires all five
-/// (no default -- Python has zero optional parameters for this model).
+/// (no default).
 ///
 /// `tdb` and `tr` are consecutive [`Temperature`]s; naming every field forecloses a
 /// silent transposition between them.
@@ -48,6 +48,24 @@ pub struct SportsHeatStressRiskInputs {
     pub vr: Speed,
     /// Sport-specific parameters (use a constant from [`Sports`])
     pub sport: SportsValues,
+}
+
+/// Optional parameters for [`sports_heat_stress_risk`], with pythermalcomfort's defaults.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SportsHeatStressRiskOptions {
+    /// Round the outputs. Default: true.
+    ///
+    /// Rounded, the three thresholds are rounded to one decimal place, the risk level is
+    /// truncated to one decimal place, and the extreme level starts at the rounded
+    /// `t_extreme`. Unrounded, none of them is, so `recommendation` can differ from the
+    /// rounded call where `tdb` lies between the unrounded and the rounded `t_extreme`.
+    pub round_output: bool,
+}
+
+impl Default for SportsHeatStressRiskOptions {
+    fn default() -> Self {
+        Self { round_output: true }
+    }
 }
 
 /// Sport-specific parameters for heat stress risk calculation.
@@ -116,7 +134,7 @@ impl SportsValues {
 ///     rh: Humidity::from_percent(40.0),
 ///     vr: Speed::from_meters_per_second(0.1),
 ///     sport: Sports::RUNNING,
-/// })
+/// }, Default::default())
 /// .expect("35°C is a determinate risk level");
 /// // vr=0.1 is clamped to sport minimum (2.0 for running)
 /// assert_eq!(result.risk_level_interpolated, 2.1);
@@ -358,9 +376,13 @@ impl core::fmt::Display for SportsHeatStressRiskError {
 impl core::error::Error for SportsHeatStressRiskError {}
 
 /// Result of sports heat stress risk calculation.
+///
+/// Every field is NaN, and `recommendation` is `None`, where `tdb`, `tr`, `rh` or `vr` is
+/// NaN or infinite.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SportsHeatStressRisk {
-    /// Interpolated risk level (1.0-4.9), truncated to one decimal place.
+    /// Interpolated risk level (1.0-4.9), truncated to one decimal place unless
+    /// `round_output` is false.
     /// Risk levels: 1-2 = low, 2-3 = moderate, 3-4 = high, 4 = extreme.
     pub risk_level_interpolated: f64,
     /// Temperature threshold for medium risk level
@@ -370,7 +392,7 @@ pub struct SportsHeatStressRisk {
     /// Temperature threshold for extreme risk level
     pub t_extreme: Temperature,
     /// Heat stress management recommendation
-    pub recommendation: &'static str,
+    pub recommendation: Option<&'static str>,
 }
 
 // Risk level threshold constants
@@ -402,7 +424,7 @@ fn get_recommendation(risk_level: f64) -> &'static str {
 
 /// Run PHS and return sweat loss [g]
 fn phs_sweat_loss(tdb: f64, tr: f64, rh: f64, vr: f64, sport: &SportsValues) -> f64 {
-    let result = phs(
+    let result = phs_unvalidated(
         PhsInputs {
             tdb: Temperature::from_celsius(tdb),
             tr: Temperature::from_celsius(tr),
@@ -427,7 +449,7 @@ fn phs_sweat_loss(tdb: f64, tr: f64, rh: f64, vr: f64, sport: &SportsValues) -> 
 
 /// Run PHS and return core temperature [°C]
 fn phs_core_temp(tdb: f64, tr: f64, rh: f64, vr: f64, sport: &SportsValues) -> f64 {
-    let result = phs(
+    let result = phs_unvalidated(
         PhsInputs {
             tdb: Temperature::from_celsius(tdb),
             tr: Temperature::from_celsius(tr),
@@ -467,25 +489,29 @@ fn floor1(x: f64) -> f64 {
 /// # Arguments
 ///
 /// * `inputs` - Required comfort inputs, see [`SportsHeatStressRiskInputs`]
+/// * `options` - Rounding, see [`SportsHeatStressRiskOptions`]
 ///
 /// # Returns
 ///
 /// [`SportsHeatStressRisk`] containing:
-/// - Risk level (1.0-4.9, truncated to one decimal place)
+/// - Risk level (1.0-4.9, truncated to one decimal place unless unrounded)
 /// - Temperature thresholds for medium, high, and extreme risk
 /// - Recommendation text
 ///
+/// A non-finite `tdb`, `tr`, `rh` or `vr` gives NaN for every output and no
+/// recommendation.
+///
 /// # Errors
 ///
-/// Returns [`SportsHeatStressRiskError::NanRiskLevel`] if `tdb` is NaN: every risk-band
-/// comparison against it is then false, so no branch of the risk-level calculation ever
-/// fires. Python: `sports_heat_stress_risk.py:372-373`.
+/// Returns [`SportsHeatStressRiskError::NanRiskLevel`] where upstream raises
+/// `ValueError` because a threshold is NaN, so that no branch of the risk-level
+/// calculation fires.
 ///
 /// # Examples
 ///
 /// ```
 /// use thermalcomfort::models::sports_heat_stress_risk::{
-///     Sports, SportsHeatStressRiskInputs, sports_heat_stress_risk,
+///     Sports, SportsHeatStressRiskInputs, SportsHeatStressRiskOptions, sports_heat_stress_risk,
 /// };
 /// use thermalcomfort::{Temperature, Humidity, Speed};
 ///
@@ -496,12 +522,15 @@ fn floor1(x: f64) -> f64 {
 ///     rh: Humidity::from_percent(40.0),
 ///     vr: Speed::from_meters_per_second(0.1),
 ///     sport: Sports::RUNNING,
-/// })
+/// }, Default::default())
 /// .expect("35°C is a determinate risk level");
 /// assert_eq!(result.risk_level_interpolated, 2.1);
 /// assert!((result.t_medium.as_celsius() - 34.5).abs() < 1e-9);
 /// assert!((result.t_extreme.as_celsius() - 41.6).abs() < 1e-9);
-/// assert_eq!(result.recommendation, "Increase frequency and/or duration of rest breaks");
+/// assert_eq!(
+///     result.recommendation,
+///     Some("Increase frequency and/or duration of rest breaks")
+/// );
 ///
 /// // Soccer at moderate conditions
 /// let result = sports_heat_stress_risk(SportsHeatStressRiskInputs {
@@ -510,9 +539,23 @@ fn floor1(x: f64) -> f64 {
 ///     rh: Humidity::from_percent(50.0),
 ///     vr: Speed::from_meters_per_second(0.5),
 ///     sport: Sports::SOCCER,
-/// })
+/// }, Default::default())
 /// .expect("30°C is a determinate risk level");
 /// assert!(result.risk_level_interpolated < 2.0); // Low risk
+///
+/// // Unrounded, e.g. to draw the risk levels on a chart
+/// let result = sports_heat_stress_risk(
+///     SportsHeatStressRiskInputs {
+///         tdb: Temperature::from_celsius(35.0),
+///         tr: Temperature::from_celsius(35.0),
+///         rh: Humidity::from_percent(40.0),
+///         vr: Speed::from_meters_per_second(2.0),
+///         sport: Sports::RUNNING,
+///     },
+///     SportsHeatStressRiskOptions { round_output: false },
+/// )
+/// .expect("35°C is a determinate risk level");
+/// assert!(result.risk_level_interpolated > 1.0);
 /// ```
 ///
 /// # References
@@ -521,7 +564,9 @@ fn floor1(x: f64) -> f64 {
 /// - ISO 7933 (PHS model used internally for threshold calculation)
 pub fn sports_heat_stress_risk(
     inputs: SportsHeatStressRiskInputs,
+    options: SportsHeatStressRiskOptions,
 ) -> Result<SportsHeatStressRisk, SportsHeatStressRiskError> {
+    let SportsHeatStressRiskOptions { round_output } = options;
     let SportsHeatStressRiskInputs {
         tdb,
         tr,
@@ -537,6 +582,16 @@ pub fn sports_heat_stress_risk(
     // keeps the file on one min/max vocabulary and the NaN behaviour identical.
     let vr_ms = np_maximum(vr.as_meters_per_second(), sport.vr_ms);
 
+    if ![tdb_c, tr_c, rh_pct, vr_ms].iter().all(|x| x.is_finite()) {
+        return Ok(SportsHeatStressRisk {
+            risk_level_interpolated: f64::NAN,
+            t_medium: Temperature::from_celsius(f64::NAN),
+            t_high: Temperature::from_celsius(f64::NAN),
+            t_extreme: Temperature::from_celsius(f64::NAN),
+            recommendation: None,
+        });
+    }
+
     // Early returns for temperatures outside the threshold range
     if tdb_c < MIN_T_MEDIUM {
         return Ok(SportsHeatStressRisk {
@@ -544,7 +599,7 @@ pub fn sports_heat_stress_risk(
             t_medium: Temperature::from_celsius(MIN_T_MEDIUM),
             t_high: Temperature::from_celsius(MIN_T_HIGH),
             t_extreme: Temperature::from_celsius(MIN_T_EXTREME),
-            recommendation: get_recommendation(1.0),
+            recommendation: Some(get_recommendation(1.0)),
         });
     }
 
@@ -587,15 +642,19 @@ pub fn sports_heat_stress_risk(
         t_medium = MIN_T_MEDIUM;
     }
 
-    // The extreme band is entered at the *rounded* t_extreme — the same value returned
-    // to callers — so the reported threshold and the risk level stay consistent.
+    // Rounded, the extreme band is entered at the *rounded* t_extreme — the same value
+    // returned to callers — so the reported threshold and the risk level stay consistent.
     //
     // `sports_heat_stress_risk.py:356` is the builtin `min(round(t_extreme, 1),
     // max_t_high)`, so a NaN threshold survives. That matters beyond the returned value:
     // in Python a NaN here makes every risk-band comparison false, leaving
     // `risk_level_interpolated` NaN and raising `ValueError`. `f64::min` returned
     // `MAX_T_HIGH` instead, manufacturing a finite risk level for an unsolved threshold.
-    let extreme_entry_t = py_min(round_to_exact_decimal(t_extreme, 1), MAX_T_HIGH);
+    let extreme_entry_t = if round_output {
+        py_min(round_to_exact_decimal(t_extreme, 1), MAX_T_HIGH)
+    } else {
+        t_extreme
+    };
 
     // Calculate interpolated risk level (1.0-4.9 scale).
     //
@@ -632,6 +691,18 @@ pub fn sports_heat_stress_risk(
         return Err(SportsHeatStressRiskError::NanRiskLevel);
     }
 
+    if !round_output {
+        // `sports_heat_stress_risk.py`: builtin `min(risk_level_interpolated, 4.9)`.
+        let risk_level = py_min(risk_level, 4.9);
+        return Ok(SportsHeatStressRisk {
+            risk_level_interpolated: risk_level,
+            t_medium: Temperature::from_celsius(t_medium),
+            t_high: Temperature::from_celsius(t_high),
+            t_extreme: Temperature::from_celsius(t_extreme),
+            recommendation: Some(get_recommendation(risk_level)),
+        });
+    }
+
     // Floor-truncate to one decimal place. The 1e-9 epsilon guards against the float
     // representation of 4.9 (e.g. 4.8999…) flooring to 4.8.
     // `sports_heat_stress_risk.py:377`: builtin `min(np.floor(...) / 10.0, 4.9)`.
@@ -642,7 +713,7 @@ pub fn sports_heat_stress_risk(
         t_medium: Temperature::from_celsius(round_to_exact_decimal(t_medium, 1)),
         t_high: Temperature::from_celsius(round_to_exact_decimal(t_high, 1)),
         t_extreme: Temperature::from_celsius(round_to_exact_decimal(t_extreme, 1)),
-        recommendation: get_recommendation(risk_level_floor),
+        recommendation: Some(get_recommendation(risk_level_floor)),
     })
 }
 
@@ -721,22 +792,28 @@ mod tests {
     #[test]
     fn test_running_vr_clamped() {
         // vr=0.1 is clamped to sport minimum (2.0 for running)
-        let result =
-            sports_heat_stress_risk(inputs(35.0, 35.0, 40.0, 0.1, Sports::RUNNING)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(35.0, 35.0, 40.0, 0.1, Sports::RUNNING),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(result.risk_level_interpolated, 2.1);
         assert_temp_eq(result.t_medium, 34.5);
         assert_temp_eq(result.t_high, 39.0);
         assert_temp_eq(result.t_extreme, 41.6);
         assert_eq!(
             result.recommendation,
-            "Increase frequency and/or duration of rest breaks"
+            Some("Increase frequency and/or duration of rest breaks")
         );
     }
 
     #[test]
     fn test_soccer_low_risk() {
-        let result =
-            sports_heat_stress_risk(inputs(30.0, 30.0, 50.0, 0.5, Sports::SOCCER)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(30.0, 30.0, 50.0, 0.5, Sports::SOCCER),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(result.risk_level_interpolated, 1.6);
         assert_temp_eq(result.t_medium, 34.5);
         // t_high/t_extreme moved by 0.1 in upstream 4.4.1: this model brentq-solves
@@ -747,54 +824,66 @@ mod tests {
         assert_temp_eq(result.t_extreme, 39.8);
         assert_eq!(
             result.recommendation,
-            "Increase hydration & modify clothing"
+            Some("Increase hydration & modify clothing")
         );
     }
 
     #[test]
     fn test_low_temperature() {
-        let result =
-            sports_heat_stress_risk(inputs(20.0, 20.0, 50.0, 0.5, Sports::WALKING)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(20.0, 20.0, 50.0, 0.5, Sports::WALKING),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(result.risk_level_interpolated, 1.0);
         assert_temp_eq(result.t_medium, 23.0);
         assert_temp_eq(result.t_high, 25.0);
         assert_temp_eq(result.t_extreme, 26.0);
         assert_eq!(
             result.recommendation,
-            "Increase hydration & modify clothing"
+            Some("Increase hydration & modify clothing")
         );
     }
 
     #[test]
     fn test_very_high_temperature() {
-        let result =
-            sports_heat_stress_risk(inputs(45.0, 45.0, 30.0, 0.5, Sports::CYCLING)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(45.0, 45.0, 30.0, 0.5, Sports::CYCLING),
+            Default::default(),
+        )
+        .unwrap();
         // 45°C is 1.5°C above t_extreme (43.5), so risk ramps into the extreme band:
         // 4.0 + 1.5/5.0*0.9 = 4.27 -> floored to 4.2
         assert_eq!(result.risk_level_interpolated, 4.2);
         assert_temp_eq(result.t_medium, 34.5);
         assert_temp_eq(result.t_high, 39.0);
         assert_temp_eq(result.t_extreme, 43.5);
-        assert_eq!(result.recommendation, "Consider suspending play");
+        assert_eq!(result.recommendation, Some("Consider suspending play"));
     }
 
     #[test]
     fn test_tennis_high_radiant() {
-        let result =
-            sports_heat_stress_risk(inputs(33.0, 70.0, 60.0, 0.1, Sports::TENNIS)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(33.0, 70.0, 60.0, 0.1, Sports::TENNIS),
+            Default::default(),
+        )
+        .unwrap();
         // 33°C is 3.6°C above t_extreme (29.4): 4.0 + 3.6/5.0*0.9 = 4.65 -> floored to 4.6
         assert_eq!(result.risk_level_interpolated, 4.6);
         assert_temp_eq(result.t_medium, 23.0);
         assert_temp_eq(result.t_high, 25.0);
         // 29.5 before upstream 4.4.1; see `test_soccer_low_risk` for why it moved.
         assert_temp_eq(result.t_extreme, 29.4);
-        assert_eq!(result.recommendation, "Consider suspending play");
+        assert_eq!(result.recommendation, Some("Consider suspending play"));
     }
 
     #[test]
     fn test_croquet_preset() {
-        let result =
-            sports_heat_stress_risk(inputs(35.0, 35.0, 40.0, 0.1, Sports::CROQUET)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(35.0, 35.0, 40.0, 0.1, Sports::CROQUET),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(result.risk_level_interpolated, 2.1);
         assert_temp_eq(result.t_medium, 34.5);
         assert_temp_eq(result.t_high, 39.0);
@@ -805,8 +894,11 @@ mod tests {
     #[test]
     fn test_extreme_band_caps_at_4_9() {
         // Far above t_extreme the risk level must clamp at 4.9, not grow without bound.
-        let result =
-            sports_heat_stress_risk(inputs(70.0, 70.0, 30.0, 0.5, Sports::CYCLING)).unwrap();
+        let result = sports_heat_stress_risk(
+            inputs(70.0, 70.0, 30.0, 0.5, Sports::CYCLING),
+            Default::default(),
+        )
+        .unwrap();
         assert_eq!(result.risk_level_interpolated, 4.9);
     }
 
@@ -818,13 +910,44 @@ mod tests {
         assert_eq!(Sports::RUNNING.duration, Duration::from_secs(60 * 60));
     }
 
-    /// A NaN `tdb` makes every risk-band comparison false, so `risk_level_interpolated`
-    /// never leaves its NaN initial value -- Python raises `ValueError` at exactly this
-    /// point (`sports_heat_stress_risk.py:372-373`) rather than reporting a confident
-    /// recommendation built from missing data.
+    /// A non-finite input gives NaN everywhere and no recommendation, where 4.8.1 raised
+    /// for a NaN `tdb` and never returned for a NaN `tr`, `rh` or `vr`.
     #[test]
-    fn test_nan_tdb_is_rejected() {
-        let result = sports_heat_stress_risk(inputs(f64::NAN, 35.0, 40.0, 0.1, Sports::RUNNING));
-        assert_eq!(result, Err(SportsHeatStressRiskError::NanRiskLevel));
+    fn test_non_finite_input_is_nan() {
+        for (tdb, tr, rh, vr) in [
+            (f64::NAN, 35.0, 40.0, 0.1),
+            (35.0, f64::NAN, 40.0, 0.1),
+            (35.0, 35.0, f64::NAN, 0.1),
+            (35.0, 35.0, 40.0, f64::NAN),
+            (f64::INFINITY, 35.0, 40.0, 0.1),
+        ] {
+            let result = sports_heat_stress_risk(
+                inputs(tdb, tr, rh, vr, Sports::RUNNING),
+                Default::default(),
+            )
+            .unwrap();
+            assert!(result.risk_level_interpolated.is_nan());
+            assert!(result.t_medium.as_celsius().is_nan());
+            assert!(result.t_high.as_celsius().is_nan());
+            assert!(result.t_extreme.as_celsius().is_nan());
+            assert_eq!(result.recommendation, None);
+        }
+    }
+
+    #[test]
+    fn test_unrounded_keeps_full_precision() {
+        let unrounded = SportsHeatStressRiskOptions {
+            round_output: false,
+        };
+        let result =
+            sports_heat_stress_risk(inputs(35.0, 35.0, 40.0, 0.1, Sports::RUNNING), unrounded)
+                .unwrap();
+        let t_extreme = result.t_extreme.as_celsius();
+        assert!((t_extreme - 41.6).abs() < 0.05);
+        assert_ne!(t_extreme, round_to_exact_decimal(t_extreme, 1));
+        assert_ne!(
+            result.risk_level_interpolated,
+            floor1(result.risk_level_interpolated)
+        );
     }
 }

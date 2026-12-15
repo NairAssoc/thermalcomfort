@@ -59,7 +59,12 @@ fn main() {
     let humidex_result = humidex(hot_temp, hot_rh, Default::default());
     println!("\nHumidex (Canadian):");
     println!("  {:.0}", humidex_result.humidex);
-    println!("  {}", humidex_result.discomfort.as_str());
+    println!(
+        "  {}",
+        humidex_result
+            .discomfort
+            .map_or("(uncategorised)", |c| c.as_str())
+    );
 
     // Temperature-Humidity Index (THI)
     let thi_val = thi(hot_temp, hot_rh, Default::default());

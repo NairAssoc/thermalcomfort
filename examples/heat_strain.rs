@@ -7,7 +7,8 @@
 use std::time::Duration;
 use thermalcomfort::models::{
     DurationLimitedExposure, IreqInputs, PetInputs, PhsInputs, PhsPosture, Sports,
-    SportsHeatStressRiskInputs, ireq, pet_steady, phs, sports_heat_stress_risk,
+    SportsHeatStressRiskInputs, SportsHeatStressRiskOptions, ireq, pet_steady, phs,
+    sports_heat_stress_risk,
 };
 use thermalcomfort::{
     AirPermeability, ClothingInsulation, Humidity, MetabolicRate, Speed, Temperature,
@@ -37,7 +38,8 @@ fn main() {
             posture: PhsPosture::Standing,
         },
         Default::default(),
-    );
+    )
+    .expect("the default options are valid");
     println!("After the default 8 h shift:");
     println!(
         "  Rectal temperature:        {:.1}°C",
@@ -134,26 +136,35 @@ fn main() {
     println!("\n--- Sports heat stress risk ---");
     // Each sport carries its own clothing, metabolic rate and duration. The risk level
     // runs from 1 (low) to 4 (extreme), interpolated within each band.
-    for tdb in [24.0, 35.0] {
-        let result = sports_heat_stress_risk(SportsHeatStressRiskInputs {
-            tdb: Temperature::from_celsius(tdb),
-            tr: Temperature::from_celsius(tdb),
-            rh: Humidity::from_percent(40.0),
-            vr: Speed::from_meters_per_second(0.1),
-            sport: Sports::RUNNING,
-        })
+    // `round_output: false` keeps the unrounded thresholds, e.g. to draw the bands.
+    for (tdb, round_output) in [(24.0, true), (35.0, true), (35.0, false)] {
+        let result = sports_heat_stress_risk(
+            SportsHeatStressRiskInputs {
+                tdb: Temperature::from_celsius(tdb),
+                tr: Temperature::from_celsius(tdb),
+                rh: Humidity::from_percent(40.0),
+                vr: Speed::from_meters_per_second(0.1),
+                sport: Sports::RUNNING,
+            },
+            SportsHeatStressRiskOptions { round_output },
+        )
         .expect("a finite air temperature always falls in one of the risk bands");
         println!(
-            "Running at {tdb:.0}°C, 40% RH: risk level {:.1}",
+            "Running at {tdb:.0}°C, 40% RH{}: risk level {:.3}",
+            if round_output { "" } else { ", unrounded" },
             result.risk_level_interpolated
         );
         println!(
-            "  Band thresholds: medium {:.1}°C, high {:.1}°C, extreme {:.1}°C",
+            "  Band thresholds: medium {:.3}°C, high {:.3}°C, extreme {:.3}°C",
             result.t_medium.as_celsius(),
             result.t_high.as_celsius(),
             result.t_extreme.as_celsius()
         );
-        println!("  {}", result.recommendation);
+        // `None` only for a non-finite input.
+        println!(
+            "  {}",
+            result.recommendation.unwrap_or("(no recommendation)")
+        );
     }
 }
 
