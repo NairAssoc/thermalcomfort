@@ -9,7 +9,9 @@ use thermalcomfort::clothing::{
     clo_dynamic_ashrae, clo_dynamic_iso, clo_insulation_air_layer,
     clo_intrinsic_insulation_ensemble, clo_total_insulation,
 };
-use thermalcomfort::utilities::{clo_individual_garment, clo_tout, clo_typical_ensemble};
+use thermalcomfort::utilities::{
+    CLO_INDIVIDUAL_GARMENT_GROUPS, clo_individual_garment, clo_tout, clo_typical_ensemble,
+};
 use thermalcomfort::{ClothingInsulation, MetabolicRate, Speed, Temperature};
 
 fn main() {
@@ -41,6 +43,12 @@ fn main() {
     let plain_sum: f64 = garment_clos.iter().map(|c| c.as_clo()).sum();
     println!("  Plain sum:                 {plain_sum:.2} clo");
     println!("  Intrinsic ensemble:        {:.2} clo", ensemble.as_clo());
+
+    // The table's own headings, in table order, e.g. to build a garment picker.
+    println!("\n--- Garment table by heading ---");
+    for (heading, names) in CLO_INDIVIDUAL_GARMENT_GROUPS {
+        println!("  {heading:<24} {} garments", names.len());
+    }
 
     println!("\n--- Typical ensembles ---");
     for name in [

@@ -1,3 +1,110 @@
+# Migrating from 4.8.1 to 4.9.0
+
+thermalcomfort 4.9.0 ports pythermalcomfort 4.9.0. The code blocks below are compiled as
+doctests.
+
+## Code that no longer compiles
+
+### `phs` returns a `Result`
+
+`phs` rejects what upstream rejects with `ValueError`: a `height`, `i_mst` or `met` of 0
+or below (new upstream), and a weight outside `(0, 1000]` kg, a negative carried-over
+sweat rate or evaporative load, or `t_sk_t_cr_wg` outside `[0, 1]`. Each is a
+`PhsError` variant.
+
+```rust
+use thermalcomfort::models::{PhsError, PhsInputs, PhsOptions, PhsPosture, phs};
+use thermalcomfort::{ClothingInsulation, Humidity, Length, MetabolicRate, Speed, Temperature};
+
+let inputs = PhsInputs {
+    tdb: Temperature::from_celsius(40.0),
+    tr: Temperature::from_celsius(40.0),
+    v: Speed::from_meters_per_second(0.3),
+    rh: Humidity::from_percent(33.85),
+    met: MetabolicRate::from_met(2.5),
+    clo: ClothingInsulation::from_clo(0.5),
+    posture: PhsPosture::Standing,
+};
+let result = phs(inputs, PhsOptions::default())?;
+# let _ = result;
+let no_height = PhsOptions {
+    height: Length::from_meters(0.0),
+    ..Default::default()
+};
+assert_eq!(phs(inputs, no_height).unwrap_err(), PhsError::NonPositiveHeight);
+# Ok::<(), PhsError>(())
+```
+
+### `sports_heat_stress_risk` takes options, and `recommendation` is optional
+
+The new `SportsHeatStressRiskOptions` carries upstream's new `round_output`;
+`Default::default()` keeps the 4.8.1 results. `recommendation` is
+`Option<&'static str>`, `None` for a non-finite input.
+
+```rust
+use thermalcomfort::models::{Sports, SportsHeatStressRiskInputs, sports_heat_stress_risk};
+use thermalcomfort::{Humidity, Speed, Temperature};
+
+let result = sports_heat_stress_risk(
+    SportsHeatStressRiskInputs {
+        tdb: Temperature::from_celsius(35.0),
+        tr: Temperature::from_celsius(35.0),
+        rh: Humidity::from_percent(40.0),
+        vr: Speed::from_meters_per_second(0.1),
+        sport: Sports::RUNNING,
+    },
+    Default::default(),
+)
+.unwrap();
+assert_eq!(
+    result.recommendation,
+    Some("Increase frequency and/or duration of rest breaks")
+);
+```
+
+### The humidex `discomfort` is optional
+
+`HumidexResult::discomfort` is `Option<HumidexDiscomfort>`, `None` where the humidex is
+NaN. 4.8.1 reported "Heat stroke probable" for a NaN input.
+
+```rust
+use thermalcomfort::models::{HumidexDiscomfort, humidex};
+use thermalcomfort::{Humidity, Temperature};
+
+let r = humidex(Temperature::from_celsius(25.0), Humidity::from_percent(50.0), Default::default());
+assert_eq!(r.discomfort, Some(HumidexDiscomfort::LittleOrNone));
+```
+
+## Deprecated
+
+`SetOptions::limit_inputs` has no effect and warns when set. Remove it from your options;
+it is removed in 4.11 or 5.0, whichever comes first, as upstream's argument is.
+
+## Results that change with the same code
+
+- **`set_tmp`** no longer returns NaN outside 10–40 °C for `tdb` and `tr`, above 2 m/s,
+  or outside 1–4 met and 0–1.5 clo. It returns the same SET as `two_nodes_gagge`, so it
+  can be used outdoors (upstream #580).
+- **`phs`**:
+  - A NaN or infinite input gives NaN outputs and no exposure limits.
+  - A clothing-surface or core temperature loop that has not converged after 1000
+    iterations gives NaN. 4.8.1 stopped after 100 and carried on with the last value.
+  - With `limit_inputs: false`, `clo = 0` gives a value.
+  - The radiative coefficient is factored so it stays finite when the clothing and
+    radiant temperatures are equal.
+- **`sports_heat_stress_risk`**: a non-finite `tdb`, `tr`, `rh` or `vr` gives NaN
+  outputs. 4.8.1 returned `Err(NanRiskLevel)` for a NaN `tdb`.
+- **`clo_tout`**: a NaN outdoor temperature gives NaN, not 0.46 clo.
+
+## New API
+
+- `SportsHeatStressRiskOptions::round_output`.
+- `utilities::CLO_INDIVIDUAL_GARMENT_GROUPS`: the garment table's names under the ASHRAE
+  55 headings, in table order, with the chairs last.
+- `CLO_INDIVIDUAL_GARMENTS` gains "Sweater vest (thin)", "Sweater vest (thick)",
+  "Sandals/thongs", "Net chair" and "Wooden side arm chair".
+- `PhsError`.
+
 # Migrating from 4.6.2 to 4.8.1
 
 thermalcomfort 4.8.1 ports pythermalcomfort 4.7.0, 4.8.0 and 4.8.1, and it applies one

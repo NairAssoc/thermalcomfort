@@ -131,11 +131,11 @@ pub fn cooling_effect(
         body_surface_area: Area::from_square_meters(BODY_SURFACE_AREA_M2),
         p_atm: Pressure::from_pascals(P_ATM_PA),
         position: POSTURE,
-        limit_inputs: false, // Don't limit inputs for cooling effect calculation
         round_output: false, // Need exact values for root finding
         // The reduced SET-only solver path. pythermalcomfort's cooling_effect is the
         // one caller that opts into this; set_tmp itself defaults it off.
         calculate_ce: true,
+        ..SetOptions::default()
     };
 
     let initial_set = set_tmp(

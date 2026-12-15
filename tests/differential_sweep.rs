@@ -51,15 +51,16 @@ use thermalcomfort::models::{
     HeatIndexSchoenOptions, HumidexModel, HumidexOptions, IreqInputs, IreqOptions, Iso7933Model,
     NetOptions, PetInputs, PetOptions, PetPosture, PhsInputs, PhsOptions, PhsPosture,
     RidgeRegressionOptions, SetInputs, SetOptions, SleepInputs, SolarGainInputs, SolarGainOptions,
-    SolarGainPosture, Sports, SportsHeatStressRiskInputs, SportsValues, ThiOptions,
-    UseFansHeatwavesInputs, UseFansHeatwavesOptions, UtciInputs, UtciOptions, WbgtInputs,
-    WbgtOptions, WciOptions, WindChillTemperatureOptions, WorkCapacityIntensityOptions,
-    WorkIntensity, adaptive_ashrae, adaptive_en, ankle_draft, at, cooling_effect, discomfort_index,
-    esi, heat_index_lu, heat_index_rothfusz, heat_index_schoen, humidex, ireq, net, pet_steady,
-    phs, pmv_a, pmv_athb, pmv_e, pmv_ppd_ashrae, pmv_ppd_iso, ridge_regression_predict_t_re_t_sk,
-    set_tmp, solar_gain, sports_heat_stress_risk, thi, two_nodes_gagge, two_nodes_gagge_sleep,
-    use_fans_heatwaves, utci, vertical_tmp_grad_ppd, wbgt, wci, wind_chill_temperature,
-    work_capacity_dunne, work_capacity_hothaps, work_capacity_iso, work_capacity_niosh,
+    SolarGainPosture, Sports, SportsHeatStressRiskInputs, SportsHeatStressRiskOptions,
+    SportsValues, ThiOptions, UseFansHeatwavesInputs, UseFansHeatwavesOptions, UtciInputs,
+    UtciOptions, WbgtInputs, WbgtOptions, WciOptions, WindChillTemperatureOptions,
+    WorkCapacityIntensityOptions, WorkIntensity, adaptive_ashrae, adaptive_en, ankle_draft, at,
+    cooling_effect, discomfort_index, esi, heat_index_lu, heat_index_rothfusz, heat_index_schoen,
+    humidex, ireq, net, pet_steady, phs, pmv_a, pmv_athb, pmv_e, pmv_ppd_ashrae, pmv_ppd_iso,
+    ridge_regression_predict_t_re_t_sk, set_tmp, solar_gain, sports_heat_stress_risk, thi,
+    two_nodes_gagge, two_nodes_gagge_sleep, use_fans_heatwaves, utci, vertical_tmp_grad_ppd, wbgt,
+    wci, wind_chill_temperature, work_capacity_dunne, work_capacity_hothaps, work_capacity_iso,
+    work_capacity_niosh,
 };
 use thermalcomfort::psychrometrics::{
     PsyTaRhOptions, antoine, dew_point_temperature, enthalpy_air, hr_to_rh, p_sat, p_sat_torr,
@@ -516,18 +517,19 @@ fn sweep_two_nodes_gagge() {
 
 #[test]
 fn sweep_set_tmp() {
+    // Well beyond the ASHRAE 55 ranges (10-40 °C, 2 m/s, 1-4 met, 1.5 clo) that gave NaN
+    // up to 4.8.1, outdoors-in-the-sun radiant temperatures included.
     let domain = Domain::new()
-        .real("tdb", 10.0, 45.0)
-        .real("tr", 10.0, 45.0)
+        .real("tdb", -10.0, 50.0)
+        .real("tr", -10.0, 80.0)
         .real("v", 0.0, 4.0)
         .real("rh", 0.0, 100.0)
-        .real("met", 0.8, 4.0)
+        .real("met", 0.8, 5.0)
         .real("clo", 0.0, 2.0)
         .real("wme", 0.0, 1.0)
         .real("body_surface_area", 1.5, 2.2)
         .real("p_atm", 80_000.0, 105_000.0)
         .enumerated("posture", 2)
-        .flag("limit_inputs")
         // Hardcoded to `false` at the call site until 2026-08-26, so half of upstream's
         // control flow here was never swept. Unlike `two_nodes_gagge`, `set_tmp` already
         // passes the kernel defaults for the three parameters that path silently drops,
@@ -557,7 +559,6 @@ fn sweep_set_tmp() {
                 0 => (GaggePosture::Standing, "standing"),
                 _ => (GaggePosture::Sitting, "sitting"),
             };
-            let limit_inputs = s.flag("limit_inputs");
             let round_output = s.flag("round_output");
             let field = rounding_aware("set", 0.06, round_output);
             let calculate_ce = s.flag("calculate_ce");
@@ -570,10 +571,6 @@ fn sweep_set_tmp() {
                 ),
                 ("p_atm", p_atm.into_pyobject(py).unwrap().into_any()),
                 ("position", py_posture.into_pyobject(py).unwrap().into_any()),
-                (
-                    "limit_inputs",
-                    PyBool::new(py, limit_inputs).to_owned().into_any(),
-                ),
                 (
                     "calculate_ce",
                     PyBool::new(py, calculate_ce).to_owned().into_any(),
@@ -606,9 +603,9 @@ fn sweep_set_tmp() {
                     body_surface_area: Area::from_square_meters(bsa),
                     p_atm: Pressure::from_pascals(p_atm),
                     position: posture,
-                    limit_inputs,
                     round_output,
                     calculate_ce,
+                    ..Default::default()
                 },
             )
             .as_celsius();
@@ -958,7 +955,8 @@ fn sweep_phs() {
         .real("v", 0.0, 3.0)
         .real("rh", 5.0, 95.0)
         .real("met", 1.0, 5.0)
-        .real("clo", 0.1, 1.5)
+        // Down to 0 so that, with `limit_inputs` off, the near-nude clothing path runs.
+        .real("clo", 0.0, 1.5)
         .real("wme", 0.0, 1.0)
         .real("i_mst", 0.2, 0.6)
         .real("a_p", 0.0, 1.0)
@@ -977,6 +975,7 @@ fn sweep_phs() {
         .enumerated("duration", 5)
         .flag("drink")
         .flag("acclimatized")
+        .flag("limit_inputs")
         .flag("round_output");
 
     Python::attach(|py| {
@@ -1018,6 +1017,7 @@ fn sweep_phs() {
             };
             let drink = s.flag("drink");
             let acclimatized = s.flag("acclimatized");
+            let limit_inputs = s.flag("limit_inputs");
             let round_output = s.flag("round_output");
             let fields = [
                 rounding_aware("t_re", 0.06, round_output),
@@ -1035,6 +1035,10 @@ fn sweep_phs() {
 
             let kwargs = [
                 ("wme", wme.into_pyobject(py).unwrap().into_any()),
+                (
+                    "limit_inputs",
+                    PyBool::new(py, limit_inputs).to_owned().into_any(),
+                ),
                 (
                     "round_output",
                     PyBool::new(py, round_output).to_owned().into_any(),
@@ -1093,10 +1097,12 @@ fn sweep_phs() {
                     walk_sp: Speed::from_meters_per_second(walk_sp),
                     theta: Angle::from_degrees(theta),
                     acclimatized,
+                    limit_inputs,
                     duration: Duration::from_secs(u64::try_from(duration).unwrap() * 60),
                     ..Default::default()
                 },
-            );
+            )
+            .map_err(|e| format!("rust rejected a sample python accepted: {e}"))?;
 
             let values = [
                 rust.t_re.as_celsius(),
@@ -3132,7 +3138,7 @@ fn sweep_humidex() {
             compare_field(&field, rust.humidex, py_float(&py_result, "humidex")?)?;
             compare_category(
                 "discomfort",
-                Some(rust.discomfort.as_str()),
+                rust.discomfort.map(|d| d.as_str()),
                 py_category(&py_result, "discomfort")?,
             )
         });
@@ -4619,7 +4625,8 @@ fn sweep_sports_heat_stress_risk() {
         .real("tr", 5.0, 60.0)
         .real("rh", 0.0, 100.0)
         .real("vr", 0.0, 5.0)
-        .enumerated("sport", SPORT_NAMES.len());
+        .enumerated("sport", SPORT_NAMES.len())
+        .flag("round_output");
 
     Python::attach(|py| {
         let models = import_reference(py, "pythermalcomfort.models")
@@ -4638,23 +4645,33 @@ fn sweep_sports_heat_stress_risk() {
             let (tdb, tr, rh, vr) = (s.real("tdb"), s.real("tr"), s.real("rh"), s.real("vr"));
             let index = s.index("sport");
             let name = SPORT_NAMES[index];
+            let round_output = s.flag("round_output");
 
             let py_sport = sports
                 .getattr(name)
                 .map_err(|e| format!("Python has no sport preset {name}: {e}"))?;
 
+            let kwargs = [(
+                "round_output",
+                PyBool::new(py, round_output).to_owned().into_any(),
+            )]
+            .into_py_dict(py)
+            .unwrap();
             let py_call = models
                 .getattr("sports_heat_stress_risk")
                 .unwrap()
-                .call1((tdb, tr, rh, vr, py_sport));
+                .call((tdb, tr, rh, vr, py_sport), Some(&kwargs));
 
-            let rust = sports_heat_stress_risk(SportsHeatStressRiskInputs {
-                tdb: Temperature::from_celsius(tdb),
-                tr: Temperature::from_celsius(tr),
-                rh: Humidity::from_percent(rh),
-                vr: Speed::from_meters_per_second(vr),
-                sport: sport_at(index),
-            });
+            let rust = sports_heat_stress_risk(
+                SportsHeatStressRiskInputs {
+                    tdb: Temperature::from_celsius(tdb),
+                    tr: Temperature::from_celsius(tr),
+                    rh: Humidity::from_percent(rh),
+                    vr: Speed::from_meters_per_second(vr),
+                    sport: sport_at(index),
+                },
+                SportsHeatStressRiskOptions { round_output },
+            );
 
             let py_result = match py_call {
                 Ok(result) => result,
@@ -4691,7 +4708,7 @@ fn sweep_sports_heat_stress_risk() {
             }
             compare_category(
                 "recommendation",
-                Some(rust.recommendation),
+                rust.recommendation,
                 py_category(&py_result, "recommendation")?,
             )
             .map_err(|e| format!("{name}: {e}"))

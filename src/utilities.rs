@@ -317,9 +317,12 @@ pub fn body_surface_area(weight: Mass, height: Length, options: BodySurfaceAreaO
 /// - For -5°C ≤ tout < 5°C: clo = 0.818 - 0.0364 * tout
 /// - For 5°C ≤ tout < 26°C: clo = 10^(-0.1635 - 0.0066 * tout)
 /// - For tout ≥ 26°C: clo = 0.46
+/// - For a NaN tout: NaN
 pub fn clo_tout(tout: Temperature) -> ClothingInsulation {
     let tout_celsius = tout.as_celsius();
-    let clo = if tout_celsius < -5.0 {
+    let clo = if tout_celsius.is_nan() {
+        f64::NAN
+    } else if tout_celsius < -5.0 {
         1.0
     } else if tout_celsius < 5.0 {
         0.818 - 0.0364 * tout_celsius
@@ -510,6 +513,133 @@ pub const CLO_INDIVIDUAL_GARMENTS: &[(&str, ClothingInsulation)] = &[
     (
         "Double-breasted coat (thick)",
         ClothingInsulation::from_clo(0.48),
+    ),
+    ("Sweater vest (thin)", ClothingInsulation::from_clo(0.13)),
+    ("Sweater vest (thick)", ClothingInsulation::from_clo(0.22)),
+    ("Sandals/thongs", ClothingInsulation::from_clo(0.02)),
+    ("Net chair", ClothingInsulation::from_clo(0.0)),
+    ("Wooden side arm chair", ClothingInsulation::from_clo(0.0)),
+];
+
+/// The names in [`CLO_INDIVIDUAL_GARMENTS`] grouped under the headings of the ASHRAE 55
+/// garment table, in table order, with the chairs as a last group.
+///
+/// Each tuple contains (heading, garment names). Every garment appears in exactly one
+/// group.
+///
+/// ```
+/// use thermalcomfort::utilities::{CLO_INDIVIDUAL_GARMENT_GROUPS, clo_individual_garment};
+///
+/// let (heading, garments) = CLO_INDIVIDUAL_GARMENT_GROUPS[5];
+/// assert_eq!(heading, "Sweaters");
+/// assert!(garments.iter().all(|g| clo_individual_garment(g).is_some()));
+/// ```
+pub const CLO_INDIVIDUAL_GARMENT_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Underwear",
+        &[
+            "Bra",
+            "Women's underwear",
+            "Men's underwear",
+            "T-shirt",
+            "Half slip",
+            "Long underwear bottoms",
+            "Full slip",
+            "Long underwear top",
+        ],
+    ),
+    (
+        "Footwear",
+        &[
+            "Ankle socks",
+            "Panty hose",
+            "Sandals/thongs",
+            "Shoes or sandals",
+            "Slippers",
+            "Calf length socks",
+            "Knee socks (thick)",
+            "Boots",
+        ],
+    ),
+    (
+        "Shirts and Blouses",
+        &[
+            "Sleeveless scoop-neck blouse",
+            "Short-sleeve knit shirt",
+            "Short-sleeve dress shirt",
+            "Long-sleeve dress shirt",
+            "Long-sleeve flannel shirt",
+            "Long-sleeve sweat shirt",
+        ],
+    ),
+    (
+        "Trousers and Coveralls",
+        &[
+            "Short shorts",
+            "Walking shorts",
+            "Thin trousers",
+            "Thick trousers",
+            "Sweatpants",
+            "Overalls",
+            "Coveralls",
+        ],
+    ),
+    (
+        "Dress and Skirts",
+        &[
+            "Thin skirt",
+            "Thick skirt",
+            "Sleeveless, scoop-neck shirt (thin)",
+            "Sleeveless, scoop-neck shirt (thick)",
+            "Short-sleeve shirt dress",
+            "Long-sleeve shirt dress (thin)",
+            "Long-sleeve shirt dress (thick)",
+        ],
+    ),
+    (
+        "Sweaters",
+        &[
+            "Sweater vest (thin)",
+            "Sweater vest (thick)",
+            "Long sleeve shirt (thin)",
+            "Long sleeve shirt (thick)",
+        ],
+    ),
+    (
+        "Suit Jackets and Vests",
+        &[
+            "Sleeveless vest (thin)",
+            "Sleeveless vest (thick)",
+            "Single-breasted coat (thin)",
+            "Single-breasted coat (thick)",
+            "Double-breasted coat (thin)",
+            "Double-breasted coat (thick)",
+        ],
+    ),
+    (
+        "Sleepwear and Robes",
+        &[
+            "Sleeveless short gown (thin)",
+            "Sleeveless long gown (thin)",
+            "Short-sleeve hospital gown",
+            "Short-sleeve short robe (thin)",
+            "Short-sleeve pajamas",
+            "Long-sleeve long gown",
+            "Long-sleeve short wrap robe (thick)",
+            "Long-sleeve pajamas (thick)",
+            "Long-sleeve long wrap robe (thick)",
+        ],
+    ),
+    (
+        "Chairs",
+        &[
+            "Net chair",
+            "Metal chair",
+            "Wooden side arm chair",
+            "Wooden stool",
+            "Standard office chair",
+            "Executive chair",
+        ],
     ),
 ];
 

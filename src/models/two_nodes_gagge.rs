@@ -208,6 +208,23 @@ fn mask_positive(signal: f64) -> f64 {
 ///
 /// [`GaggeTwoNodesResult`] containing all calculated values
 ///
+/// # Outdoor use
+///
+/// Gagge et al. (1986) presented the two-node model for hot or cold, dry or humid
+/// environments, at rest and during exercise. The inputs are not restricted to the
+/// ASHRAE 55 ranges, so SET and DISC can be calculated outdoors, with three caveats:
+///
+/// * `tr` must include absorbed short-wave solar radiation, because the model has no
+///   separate solar input. Derive it from a globe temperature with
+///   [`mean_radiant_temperature`](crate::environment::mean_radiant_temperature), or
+///   estimate it with a radiation model.
+/// * The model simulates 60 minutes of exposure, starting from a thermally neutral person.
+///   SET and DISC describe the state after that hour, not after a longer exposure.
+/// * The model has no upper limit on body temperature. Under extreme heat loads it returns
+///   core temperatures no person would survive, for example 47.8 °C at `tdb = 50`,
+///   `tr = 90`, `v = 0.1`, `rh = 90`, `met = 4`, `clo = 0.5`. Check `t_core` before
+///   interpreting SET or DISC in such conditions.
+///
 /// # Examples
 ///
 /// ```

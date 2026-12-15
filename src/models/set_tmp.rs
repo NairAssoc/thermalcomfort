@@ -38,7 +38,15 @@ pub struct SetOptions {
     pub p_atm: Pressure,
     /// Body position
     pub position: GaggePosture,
-    /// Limit inputs to standard applicability ranges
+    /// Has no effect. Up to 4.8.1, `true` (the default) returned NaN outside 10–40 °C for
+    /// `tdb` and `tr`, above 2 m/s, and outside 1–4 met and 0–1.5 clo. Those are the
+    /// sensor measurement ranges of ASHRAE 55 Table 7-1 and the scope of that standard,
+    /// not limits of the SET model. Removed in 4.11 or 5.0, whichever comes first, as
+    /// upstream's argument is.
+    #[deprecated(
+        since = "4.9.0",
+        note = "has no effect: set_tmp no longer limits its inputs to the ASHRAE 55 ranges"
+    )]
     pub limit_inputs: bool,
     /// Round output value
     pub round_output: bool,
@@ -55,6 +63,7 @@ pub struct SetOptions {
 }
 
 impl Default for SetOptions {
+    #[allow(deprecated)]
     fn default() -> Self {
         Self {
             wme: MetabolicRate::from_met(0.0),
@@ -78,16 +87,24 @@ impl Default for SetOptions {
 ///
 /// # Returns
 ///
-/// Standard Effective Temperature, or NaN if inputs are outside valid ranges
-/// and limit_inputs is true
+/// Standard Effective Temperature: the same SET as [`two_nodes_gagge`] returns.
 ///
-/// # Standard Applicability Limits (when limit_inputs = true)
+/// # Outdoor use
 ///
-/// * 10 < tdb [°C] < 40
-/// * 10 < tr [°C] < 40
-/// * 0 < v [m/s] < 2
-/// * 1 < met < 4
-/// * 0 < clo < 1.5
+/// SET comes from the two-node model of Gagge et al. (1986), which its authors presented
+/// for hot or cold, dry or humid environments, at rest and during exercise. The inputs are
+/// not restricted to the ASHRAE 55 ranges, so it can be used outdoors, with three caveats:
+///
+/// * `tr` must include absorbed short-wave solar radiation, because the model has no
+///   separate solar input. Derive it from a globe temperature with
+///   [`mean_radiant_temperature`](crate::environment::mean_radiant_temperature), or
+///   estimate it with a radiation model.
+/// * The model simulates 60 minutes of exposure, starting from a thermally neutral person.
+///   SET describes the state after that hour, not after a longer exposure.
+/// * The model has no upper limit on body temperature. Under extreme heat loads it returns
+///   core temperatures no person would survive, for example 47.8 °C at `tdb = 50`,
+///   `tr = 90`, `v = 0.1`, `rh = 90`, `met = 4`, `clo = 0.5`. Check `t_core` from
+///   [`two_nodes_gagge`] before interpreting SET in such conditions.
 ///
 /// # Examples
 ///
@@ -117,31 +134,6 @@ pub fn set_tmp(inputs: SetInputs, options: SetOptions) -> Temperature {
         met,
         clo,
     } = inputs;
-
-    let dry_bulb_celsius = tdb.as_celsius();
-    let radiant_celsius = tr.as_celsius();
-    let speed_mps = v.as_meters_per_second();
-    let met_val = met.as_met();
-    let clo_val = clo.as_clo();
-
-    // Check standard compliance if limit_inputs is true
-    if options.limit_inputs {
-        if !(10.0..=40.0).contains(&dry_bulb_celsius) {
-            return Temperature::from_celsius(f64::NAN);
-        }
-        if !(10.0..=40.0).contains(&radiant_celsius) {
-            return Temperature::from_celsius(f64::NAN);
-        }
-        if !(0.0..=2.0).contains(&speed_mps) {
-            return Temperature::from_celsius(f64::NAN);
-        }
-        if !(1.0..=4.0).contains(&met_val) {
-            return Temperature::from_celsius(f64::NAN);
-        }
-        if !(0.0..=1.5).contains(&clo_val) {
-            return Temperature::from_celsius(f64::NAN);
-        }
-    }
 
     let gagge_options = GaggeTwoNodesOptions {
         wme: options.wme,
@@ -199,26 +191,33 @@ mod tests {
     }
 
     #[test]
-    fn test_set_tmp_limits() {
-        // Test invalid tdb (too low)
-        let set = set_tmp(inputs(5.0, 25.0, 0.1, 50.0, 1.2, 0.5), Default::default());
-        assert!(set.as_celsius().is_nan());
+    fn test_set_tmp_outside_ashrae55_ranges_is_not_nan() {
+        // Each of these was NaN up to 4.8.1: tdb, tr, met and clo outside the ASHRAE 55
+        // ranges, and v above 2 m/s. Outdoors in the sun is the case that motivated it.
+        for case in [
+            inputs(5.0, 25.0, 0.1, 50.0, 1.2, 0.5),
+            inputs(35.0, 60.0, 0.1, 50.0, 1.2, 0.5),
+            inputs(25.0, 25.0, 3.0, 50.0, 1.2, 0.5),
+            inputs(25.0, 25.0, 0.1, 50.0, 0.8, 0.5),
+            inputs(25.0, 25.0, 0.1, 50.0, 1.2, 2.0),
+        ] {
+            assert!(!set_tmp(case, Default::default()).as_celsius().is_nan());
+        }
+    }
 
-        // Test invalid tdb (too high)
-        let set = set_tmp(inputs(45.0, 25.0, 0.1, 50.0, 1.2, 0.5), Default::default());
-        assert!(set.as_celsius().is_nan());
-
-        // Test invalid met (too low)
-        let set = set_tmp(inputs(25.0, 25.0, 0.1, 50.0, 0.5, 0.5), Default::default());
-        assert!(set.as_celsius().is_nan());
-
-        // Test with limit_inputs = false
-        let options = SetOptions {
+    #[test]
+    #[allow(deprecated)]
+    fn test_set_tmp_limit_inputs_has_no_effect() {
+        let case = inputs(45.0, 60.0, 0.1, 50.0, 1.2, 0.5);
+        let on = SetOptions {
+            limit_inputs: true,
+            ..Default::default()
+        };
+        let off = SetOptions {
             limit_inputs: false,
             ..Default::default()
         };
-        let set = set_tmp(inputs(5.0, 25.0, 0.1, 50.0, 1.2, 0.5), options);
-        assert!(!set.as_celsius().is_nan());
+        assert_eq!(set_tmp(case, on), set_tmp(case, off));
     }
 
     #[test]

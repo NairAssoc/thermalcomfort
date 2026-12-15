@@ -122,8 +122,8 @@ pub fn wind_chill_temperature(
 pub struct HumidexResult {
     /// Humidex value [°C]
     pub humidex: f64,
-    /// Discomfort category derived from the humidex value
-    pub discomfort: HumidexDiscomfort,
+    /// Discomfort category derived from the humidex value; `None` where it is NaN
+    pub discomfort: Option<HumidexDiscomfort>,
 }
 
 /// Discomfort categories for the humidex index.
@@ -229,7 +229,7 @@ impl Default for HumidexOptions {
 ///     Default::default(),
 /// );
 /// assert!((result.humidex - 28.2).abs() < 0.2);
-/// assert_eq!(result.discomfort, HumidexDiscomfort::LittleOrNone);
+/// assert_eq!(result.discomfort, Some(HumidexDiscomfort::LittleOrNone));
 /// ```
 ///
 /// # References
@@ -266,7 +266,7 @@ pub fn humidex(tdb: Temperature, rh: Humidity, options: HumidexOptions) -> Humid
 
     HumidexResult {
         humidex: hi,
-        discomfort: HumidexDiscomfort::from_humidex(hi),
+        discomfort: (!hi.is_nan()).then(|| HumidexDiscomfort::from_humidex(hi)),
     }
 }
 
@@ -922,7 +922,7 @@ mod tests {
             Default::default(),
         );
         assert!((result.humidex - 28.2).abs() < 0.3);
-        assert_eq!(result.discomfort, HumidexDiscomfort::LittleOrNone);
+        assert_eq!(result.discomfort, Some(HumidexDiscomfort::LittleOrNone));
     }
 
     #[test]

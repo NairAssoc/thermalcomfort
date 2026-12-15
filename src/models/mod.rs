@@ -33,7 +33,7 @@ pub use cooling_effect::{CoolingEffectInputs, CoolingEffectOptions, cooling_effe
 pub use heat_index_lu::{HeatIndexLuOptions, heat_index_lu};
 pub use ireq::{DurationLimitedExposure, IreqInputs, IreqOptions, IreqResult, ireq};
 pub use pet::{PetInputs, PetOptions, PetResult, Posture as PetPosture, pet_steady};
-pub use phs::{Iso7933Model, PhsInputs, PhsOptions, PhsPosture, PhsResult, phs};
+pub use phs::{Iso7933Model, PhsError, PhsInputs, PhsOptions, PhsPosture, PhsResult, phs};
 pub use pmv::{
     Iso7730Model, PmvAInputs, PmvAOptions, PmvAthbInputs, PmvAthbOptions, PmvEInputs, PmvEOptions,
     PmvPpdAshraeOptions, PmvPpdInputs, PmvPpdIsoOptions, PmvPpdResult, pmv_a, pmv_athb, pmv_e,
@@ -54,7 +54,7 @@ pub use specialty::{
 pub use specialty::{FSvvInputs, f_svv, transpose_sharp_altitude};
 pub use sports_heat_stress_risk::{
     Sports, SportsHeatStressRisk, SportsHeatStressRiskError, SportsHeatStressRiskInputs,
-    SportsValues, sports_heat_stress_risk,
+    SportsHeatStressRiskOptions, SportsValues, sports_heat_stress_risk,
 };
 pub use thermal_indices::{
     AtOptions, DiscomfortCondition, DiscomfortIndexResult, EsiOptions, HeatIndexResult,
