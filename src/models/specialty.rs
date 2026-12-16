@@ -18,7 +18,7 @@ pub struct AnkleDraftInputs {
     pub tdb: Temperature,
     /// Mean radiant temperature
     pub tr: Temperature,
-    /// Relative air speed (must be < 0.2 m/s for this equation to apply)
+    /// Relative air speed. The equation applies only in still air; see [`ankle_draft`].
     pub vr: Speed,
     /// Relative humidity
     pub rh: Humidity,
@@ -39,8 +39,10 @@ pub struct AnkleDraftInputs {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnkleDraftOptions {
     /// If true, returns NaN/`None` when any input is outside the ASHRAE 55
-    /// applicability range: 10 ≤ tdb [°C] ≤ 40, 10 ≤ tr [°C] ≤ 40, 0 ≤ vr [m/s] ≤ 0.2,
-    /// 1 ≤ met ≤ 4, 0 ≤ clo ≤ 1.5.
+    /// applicability range: 10 ≤ tdb [°C] ≤ 40, 10 ≤ tr [°C] ≤ 40, 0 ≤ vr [m/s] in
+    /// still air (an average air speed of 0.1 m/s or lower), 1 ≤ met ≤ 4,
+    /// 0 ≤ clo ≤ 1.5. The upper `met` and `clo` limits are the scope of ASHRAE 55; the
+    /// 1 met lower limit comes from its 2020 edition.
     pub limit_inputs: bool,
 }
 
@@ -53,7 +55,17 @@ impl Default for AnkleDraftOptions {
 /// Calculate percentage dissatisfied due to ankle draft
 ///
 /// Calculates the percentage of thermally dissatisfied people with the ankle draft
-/// (0.1 m) above floor level. Only applicable for vr < 0.2 m/s.
+/// (0.1 m) above floor level.
+///
+/// ASHRAE 55-2023 applies the ankle draft limit only in still air, an average air speed
+/// of 0.1 m/s (20 fpm) or lower; above it the standard uses the elevated air speed
+/// method (Section 5.3.5.3, exception, and Normative Appendix D1). The average air speed
+/// is the measured one, not `vr`, so with `limit_inputs` the function compares `vr`,
+/// rounded to 3 decimals, with [`v_relative`](crate::environment::v_relative) of
+/// 0.1 m/s at the same `met`: at 1.2 met it accepts `vr` up to 0.16 m/s. Where
+/// pythermalcomfort raises `ValueError` because `vr` is above that limit, this returns
+/// `(NaN, None)`. The standard also applies the limit only below 0.7 clo and 1.3 met
+/// (Section 5.3.5.1); neither library enforces that.
 ///
 /// # Returns
 ///
@@ -139,14 +151,27 @@ fn ashrae55_ankle_inputs_valid(
 ) -> bool {
     let tdb = tdb.as_celsius();
     let tr = tr.as_celsius();
-    let vr = vr.as_meters_per_second();
-    let met = met.as_met();
+    let met_val = met.as_met();
     let clo = clo.as_clo();
     (10.0..=40.0).contains(&tdb)
         && (10.0..=40.0).contains(&tr)
-        && (0.0..=0.2).contains(&vr)
-        && (1.0..=4.0).contains(&met)
+        && within_still_air_limit(vr, met)
+        && (1.0..=4.0).contains(&met_val)
         && (0.0..=1.5).contains(&clo)
+}
+
+/// ASHRAE 55-2023 applies the ankle draft and vertical gradient limits only in still
+/// air, an average air speed of 0.1 m/s or lower (Sections 5.3.5.3 and 5.3.5.4,
+/// exceptions, and Normative Appendix D1). The inputs carry the relative air speed, so
+/// `vr`, rounded to 3 decimals as [`v_relative`] rounds, is compared with
+/// `v_relative(0.1 m/s, met)`. A NaN `vr` fails the check.
+///
+/// [`v_relative`]: crate::environment::v_relative
+fn within_still_air_limit(vr: Speed, met: MetabolicRate) -> bool {
+    let vr = vr.as_meters_per_second();
+    let vr_max = crate::environment::v_relative(Speed::from_meters_per_second(0.1), met)
+        .as_meters_per_second();
+    vr >= 0.0 && crate::utilities::round_to(vr, 3) <= vr_max
 }
 
 /// The comfort inputs to [`vertical_tmp_grad_ppd`].
@@ -181,8 +206,10 @@ pub struct VerticalTmpGradPpdOptions {
     /// judged on the unrounded value, matching upstream.
     pub round_output: bool,
     /// If true, returns NaN/`None` when any input is outside the ASHRAE 55
-    /// applicability range: 10 ≤ tdb [°C] ≤ 40, 10 ≤ tr [°C] ≤ 40, 0 ≤ vr [m/s] ≤ 0.2,
-    /// 1 ≤ met ≤ 4, 0 ≤ clo ≤ 1.5.
+    /// applicability range: 10 ≤ tdb [°C] ≤ 40, 10 ≤ tr [°C] ≤ 40, 0 ≤ vr [m/s] in
+    /// still air (an average air speed of 0.1 m/s or lower), 1 ≤ met ≤ 4,
+    /// 0 ≤ clo ≤ 1.5. The upper `met` and `clo` limits are the scope of ASHRAE 55; the
+    /// 1 met lower limit comes from its 2020 edition.
     pub limit_inputs: bool,
 }
 
@@ -199,6 +226,13 @@ impl Default for VerticalTmpGradPpdOptions {
 ///
 /// Calculates the percentage of thermally dissatisfied people with a vertical
 /// temperature gradient between feet and head.
+///
+/// ASHRAE 55-2023 applies the vertical gradient limit only in still air, an average air
+/// speed of 0.1 m/s (20 fpm) or lower; above it the standard uses the elevated air
+/// speed method (Section 5.3.5.4, exception, and Normative Appendix D1). With
+/// `limit_inputs` the function compares `vr`, rounded to 3 decimals, with
+/// [`v_relative`](crate::environment::v_relative) of 0.1 m/s at the same `met`: at
+/// 1.2 met it accepts `vr` up to 0.16 m/s.
 ///
 /// # Returns
 ///
@@ -385,6 +419,9 @@ mod tests {
             ("tr_below_10", 25.0, 5.0, 0.1, 1.2, 0.5),
             ("tr_above_40", 25.0, 45.0, 0.1, 1.2, 0.5),
             ("vr_above_0_2", 25.0, 25.0, 0.5, 1.2, 0.5),
+            // The still-air limit at 1.2 met is vr <= 0.16 m/s.
+            ("vr_above_still_air", 25.0, 25.0, 0.161, 1.2, 0.5),
+            ("vr_negative", 25.0, 25.0, -0.01, 1.2, 0.5),
             ("met_below_1", 25.0, 25.0, 0.1, 0.5, 0.5),
             ("met_above_4", 25.0, 25.0, 0.1, 5.0, 0.5),
             ("clo_above_1_5", 25.0, 25.0, 0.1, 1.2, 2.0),
@@ -444,6 +481,9 @@ mod tests {
             ("tr_below_10", 25.0, 5.0, 0.1, 1.2, 0.5),
             ("tr_above_40", 25.0, 45.0, 0.1, 1.2, 0.5),
             ("vr_above_0_2", 25.0, 25.0, 0.5, 1.2, 0.5),
+            // The still-air limit at 1.2 met is vr <= 0.16 m/s.
+            ("vr_above_still_air", 25.0, 25.0, 0.161, 1.2, 0.5),
+            ("vr_negative", 25.0, 25.0, -0.01, 1.2, 0.5),
             ("met_below_1", 25.0, 25.0, 0.1, 0.5, 0.5),
             ("met_above_4", 25.0, 25.0, 0.1, 5.0, 0.5),
             ("clo_above_1_5", 25.0, 25.0, 0.1, 1.2, 2.0),
