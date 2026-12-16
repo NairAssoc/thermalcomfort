@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/thermalcomfort/badge.svg)](https://docs.rs/thermalcomfort)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
-A comprehensive Rust port of the [pythermalcomfort](https://pypi.org/project/pythermalcomfort/) Python package (v4.9.0) for thermal comfort calculations. Every model, utility function and clothing database is implemented and verified against the Python reference (see [Coverage](#coverage) for the divergences that remain).
+A comprehensive Rust port of the [pythermalcomfort](https://pypi.org/project/pythermalcomfort/) Python package (v4.9.1) for thermal comfort calculations. Every model, utility function and clothing database is implemented and verified against the Python reference (see [Coverage](#coverage) for the divergences that remain).
 
 This library is `no_std` compatible and can run in WASM environments, making it suitable for embedded systems, web applications, and resource-constrained environments.
 
@@ -12,7 +12,7 @@ For model documentation, parameters, and references, see the [pythermalcomfort d
 
 ## Features
 
-- **Complete coverage**: every pythermalcomfort v4.9.0 model, `JOS3` included
+- **Complete coverage**: every pythermalcomfort v4.9.1 model, `JOS3` included
 - **Identical Results**: verified against the Python reference by a randomised differential sweep over the full input space (see [Coverage](#coverage) for the five edge-case divergences)
 - **`no_std`**: verified on `wasm32-unknown-unknown` and bare-metal `thumbv7em-none-eabihf`
 - **Rigorously Validated**: every public function with a pythermalcomfort counterpart has
@@ -120,7 +120,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-thermalcomfort = "4.9.0"
+thermalcomfort = "4.9.1"
 ```
 
 Upgrading from 4.8.1 or 4.6.2? [MIGRATING.md](MIGRATING.md) lists every breaking change
@@ -197,7 +197,7 @@ cargo build --target wasm32-unknown-unknown --release
 
 ## Accuracy & Validation
 
-All models produce results identical to pythermalcomfort v4.9.0 across the swept input
+All models produce results identical to pythermalcomfort v4.9.1 across the swept input
 space. The five edge-case divergences that remain are listed under
 [Coverage](#coverage); each concerns an input at the boundary of what the model can answer.
 
@@ -216,13 +216,14 @@ Every public function is checked against pythermalcomfort by `make parity-covera
 every one is driven through the randomised differential sweep. The checker runs in both
 directions, so an upstream release growing a model this port lacks fails the build.
 
-Five divergences are known and deliberate. Each is a case where the two libraries disagree
+Six divergences are known and deliberate. Each is a case where the two libraries disagree
 about an input at the edge of what the model can answer; none affects ordinary results.
 
 | Divergence | Detail |
 |---|---|
 | `pet_steady` returns `NaN` where scipy returns a number | Rust's 3-node Newton demands a 1e-5 residual. scipy's `fsolve` stops on step size and accepts points whose energy balance is still ~0.3 W/m² out. Where no root meets the stricter bar this port reports `NaN` rather than a wrong number. |
 | `two_nodes_gagge_sleep` returns infinity where Python raises `OverflowError` | Hot, humid and heavily quilted, the model's own exponentials overflow. Confined to inputs upstream declines to answer at all. |
+| `ankle_draft` returns `(NaN, None)` where Python raises `ValueError` | With `limit_inputs`, upstream raises when every `vr` is outside the still-air limit (`vr`, rounded to 3 decimals, above `v_relative(0.1 m/s, met)`; 0.16 m/s at 1.2 met), and returns NaN only for the out-of-range elements of a partly valid array. This port takes one input at a time and returns NaN, as `vertical_tmp_grad_ppd` does in both libraries. |
 | `JOS3` drift below one rounding step is invisible to the sweep | Upstream rounds its own outputs (2 dp for most fields), so there is no unrounded reference to compare against. |
 | `adaptive_en` acceptability flags can flip on an input sitting exactly on a comfort bound | `Temperature` stores kelvin, so a Celsius input that is not exactly representable comes back changed by up to 2.3e-14 °C (one ULP of the kelvin value; integers and half-integers are exact). EN compares the operative temperature directly against bounds computed from the running mean, so `tdb = tr = 24.1` at `t_running_mean = 10` is category I in Python and not here. Accepted as irrelevant at that magnitude. |
 | Rare ill-conditioned sweep samples are skipped in `JOS3`, `two_nodes_gagge_ji` and `two_nodes_gagge_sleep` (measured: 1 in 3000, 1 in 3000, 5 in 25,000) | Upstream's own answer is not a stable function of the inputs there: `JOS3`'s chest segment can sit exactly on the wettedness saturation clip, and the two minute-by-minute Gagge integrations can pass through a locally unstable step. A sample is skipped only when re-running Python against itself with an input moved one ULP moves upstream's answer too — at all for `JOS3`, at least as far as Rust and Python differ for the Ji model, at least a quarter as far for the sleep model — and each sweep fails if more than 0.5 % of samples are skipped. |
@@ -328,7 +329,7 @@ When bumping to a new pythermalcomfort release, change the version in `Cargo.tom
 
 ## Credits
 
-Rust port of [pythermalcomfort](https://github.com/pythermalcomfort/pythermalcomfort) (v4.9.0), developed by Federico Tartarini and Stefano Schiavon.
+Rust port of [pythermalcomfort](https://github.com/pythermalcomfort/pythermalcomfort) (v4.9.1), developed by Federico Tartarini and Stefano Schiavon.
 
 If you use this crate in your research, please cite the original work:
 

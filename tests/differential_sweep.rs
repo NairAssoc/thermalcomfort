@@ -4170,9 +4170,8 @@ fn sweep_ankle_draft() {
     let domain = Domain::new()
         .real("tdb", 15.0, 35.0)
         .real("tr", 15.0, 35.0)
-        // Python raises outright above 0.2 m/s ("only applicable for air speed lower
-        // than 0.2 m/s"), so there is no reference value to compare against there.
-        .real("vr", 0.0, 0.2)
+        // Spans the still-air limit, v_relative(0.1 m/s, met), at every met swept.
+        .real("vr", 0.0, 1.0)
         .real("rh", 0.0, 100.0)
         .real("met", 0.8, 2.0)
         .real("clo", 0.0, 1.5)
@@ -4206,8 +4205,7 @@ fn sweep_ankle_draft() {
             let py_result = models
                 .getattr("ankle_draft")
                 .unwrap()
-                .call((tdb, tr, vr, rh, met, clo, v_ankle), Some(&kwargs))
-                .map_err(|e| format!("python raised: {e}"))?;
+                .call((tdb, tr, vr, rh, met, clo, v_ankle), Some(&kwargs));
 
             let (ppd_ad, acceptability) = ankle_draft(
                 AnkleDraftInputs {
@@ -4221,6 +4219,20 @@ fn sweep_ankle_draft() {
                 },
                 AnkleDraftOptions { limit_inputs },
             );
+
+            // Upstream raises ValueError where every vr is outside the still-air limit;
+            // this port returns (NaN, None) there instead.
+            let py_result = match py_result {
+                Ok(result) => result,
+                Err(e) if limit_inputs && e.is_instance_of::<PyValueError>(py) => {
+                    return if ppd_ad.is_nan() && acceptability.is_none() {
+                        Ok(())
+                    } else {
+                        Err(format!("python raised {e}, rust returned {ppd_ad}"))
+                    };
+                }
+                Err(e) => return Err(format!("python raised: {e}")),
+            };
 
             compare_field(&field, ppd_ad, py_float(&py_result, "ppd_ad")?)?;
             compare_flag("acceptability", acceptability, &py_result)

@@ -6673,6 +6673,97 @@ fn test_heat_index_categories_use_unrounded_value() {
     });
 }
 
+/// `ankle_draft` and `vertical_tmp_grad_ppd` answer only in still air: `vr`, rounded to
+/// 3 decimals, at most `v_relative(0.1 m/s, met)`. Probes each side of that bound, and of
+/// its rounding, at several `met`. Upstream's `ankle_draft` raises `ValueError` where
+/// this port returns NaN.
+#[test]
+fn test_still_air_limit_band_edges() {
+    Python::attach(|py| {
+        let models = import_reference(py, "pythermalcomfort.models")
+            .expect("Failed to import pythermalcomfort.models");
+        let mut checked = 0;
+        for met in [1.0, 1.1, 1.2, 1.25, 1.5, 2.0, 3.7, 4.0] {
+            let bound = 0.1 + 0.3 * (met - 1.0);
+            for offset in [
+                -1e-3, -1e-9, 0.0, 1e-9, 4e-4, 4.999e-4, 5e-4, 5.001e-4, 6e-4, 1e-3,
+            ] {
+                for vr in [bound + offset, -1e-9, 0.0] {
+                    let args = (25.0, 25.0, vr, 50.0, met, 0.5);
+                    let py_ankle = models
+                        .getattr("ankle_draft")
+                        .unwrap()
+                        .call1((args.0, args.1, args.2, args.3, args.4, args.5, 0.15));
+                    let py_ankle_nan = match py_ankle {
+                        Ok(r) => r
+                            .getattr("ppd_ad")
+                            .unwrap()
+                            .extract::<f64>()
+                            .unwrap()
+                            .is_nan(),
+                        Err(e) if e.is_instance_of::<PyValueError>(py) => true,
+                        Err(e) => panic!("ankle_draft(vr={vr}, met={met}) raised {e}"),
+                    };
+                    let py_vg_nan = models
+                        .getattr("vertical_tmp_grad_ppd")
+                        .unwrap()
+                        .call1((args.0, args.1, args.2, args.3, args.4, args.5, 3.0))
+                        .unwrap()
+                        .getattr("ppd_vg")
+                        .unwrap()
+                        .extract::<f64>()
+                        .unwrap()
+                        .is_nan();
+
+                    let (t, v, rh, m, clo) = (
+                        Temperature::from_celsius(25.0),
+                        Speed::from_meters_per_second(vr),
+                        Humidity::from_percent(50.0),
+                        MetabolicRate::from_met(met),
+                        ClothingInsulation::from_clo(0.5),
+                    );
+                    let (rust_ankle, _) = ankle_draft(
+                        AnkleDraftInputs {
+                            tdb: t,
+                            tr: t,
+                            vr: v,
+                            rh,
+                            met: m,
+                            clo,
+                            v_ankle: Speed::from_meters_per_second(0.15),
+                        },
+                        AnkleDraftOptions::default(),
+                    );
+                    let (rust_vg, _) = vertical_tmp_grad_ppd(
+                        VerticalTmpGradPpdInputs {
+                            tdb: t,
+                            tr: t,
+                            vr: v,
+                            rh,
+                            met: m,
+                            clo,
+                            vertical_tmp_grad: TemperatureDelta::from_celsius(3.0),
+                        },
+                        VerticalTmpGradPpdOptions::default(),
+                    );
+                    assert_eq!(
+                        rust_ankle.is_nan(),
+                        py_ankle_nan,
+                        "ankle_draft vr={vr} met={met}"
+                    );
+                    assert_eq!(
+                        rust_vg.is_nan(),
+                        py_vg_nan,
+                        "vertical_tmp_grad_ppd vr={vr} met={met}"
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert_eq!(checked, 240);
+    });
+}
+
 /// 4.6.1: `ppd_vg` is clamped at the 34.5 % baseline, so small gradients give 0 rather
 /// than a negative percentage. Expectations from upstream's `test_vertical_tmp_grad_ppd.py`.
 #[test]

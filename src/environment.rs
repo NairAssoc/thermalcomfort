@@ -7,7 +7,7 @@ use crate::UnitSystem;
 use crate::constants::*;
 use crate::unit_system::celsius_in_units;
 use crate::utilities::{Units, np_maximum, round_to, round_to_exact_decimal};
-use libm::{fabs as abs, log, pow, round, sqrt};
+use libm::{fabs as abs, log, pow, sqrt};
 use measurements::{Angle, Length, Speed, Temperature};
 
 /// Optional parameters for [`running_mean_outdoor_temperature`], with pythermalcomfort's
@@ -138,8 +138,8 @@ pub fn v_relative(v: Speed, met: MetabolicRate) -> Speed {
     let vr_ms = if met_val > 1.0 {
         // Relative air speed accounts for increased air movement from body motion
         // 0.3 m/s per met above 1.0 (ISO 7730 and ASHRAE 55)
-        // Round to 3 decimal places
-        round((v_ms + 0.3 * (met_val - 1.0)) * 1000.0) / 1000.0
+        // Round to 3 decimal places, ties to even, as numpy.around does
+        round_to(v_ms + 0.3 * (met_val - 1.0), 3)
     } else {
         v_ms
     };
